@@ -9,6 +9,7 @@ COPY --from=deno /deno /usr/local/bin/deno
 WORKDIR /srv
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && deno --version && ffprobe -version
+RUN install -d -o getlink -g getlink /opt/yt-dlp
 
 FROM base AS test
 COPY requirements-dev.txt ./

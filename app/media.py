@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from app import id3
+from app import id3, ytdlp_update
 from app.config import cfg
 from app.models import MediaError
 
@@ -17,11 +17,13 @@ MP4_COPY_CODECS = {"h264", "av1", "vp9", "hevc"}
 RETRY_AS_H264 = {"process_failed", "invalid_media", "invalid_mp4", "incomplete_download"}
 
 
-def execute(command, timeout, tick, line, *, cwd=None, payload=None):
+def execute(command, timeout, tick, line, *, cwd=None, payload=None, extractor_version=None):
     """Run a bounded child. Poll even when the child is silent or the network stalls."""
     deadline = time.monotonic() + timeout
     env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "REDIS_URL")}
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    if ytdlp_update.installed(extractor_version):
+        env["PYTHONPATH"] += os.pathsep + str(ytdlp_update.ROOT / extractor_version)
     # Independent handles let the child keep appending while the parent reads progress.
     with TemporaryDirectory() as temp:
         log = Path(temp) / "progress"
@@ -69,6 +71,7 @@ def execute(command, timeout, tick, line, *, cwd=None, payload=None):
 
 def source(link, spec=None, directory=None, update=None, tick=lambda: None):
     event = {}
+    selected = ytdlp_update.for_job(spec.get("extractor_version") if spec else None)
 
     def consume(line):
         if line.startswith("{"):
@@ -91,6 +94,7 @@ def source(link, spec=None, directory=None, update=None, tick=lambda: None):
         tick,
         consume,
         cwd=directory,
+        extractor_version=selected,
         payload={
             "limits": limits,
             "link": link,
@@ -99,6 +103,8 @@ def source(link, spec=None, directory=None, update=None, tick=lambda: None):
     )
     if not event.get("done") and not event.get("data"):
         raise MediaError("source_unavailable")
+    if "data" in event:
+        event["data"]["_private"]["extractor_version"] = selected
     return event.get("data")
 
 

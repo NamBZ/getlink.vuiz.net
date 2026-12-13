@@ -131,8 +131,33 @@ Job trùng cùng phiên và thông số trong lúc đang chạy sẽ trả lại
 - Mỗi file tối đa 1 GiB, thời lượng 2 giờ, độ cao 2160 px. Worker dừng khi dung lượng đĩa trống xuống dưới 512 MiB. Cần dự phòng chỗ cho cả đầu vào và file xuất.
 - Theo dõi bằng `docker compose logs --tail=100 api worker cleanup`. Tăng số worker trên cùng máy bằng `docker compose up -d --scale worker=2`. Mỗi worker xử lý một job.
 - Trước khi cập nhật, kiểm tra `GET /api/v1/stats`. Khi dừng hoặc thay container, Docker chờ worker hoàn tất job đang chạy trong tối đa `JOB_TIMEOUT` giây. Giữ WSL hoạt động đến khi hoàn tất. Nếu tiến trình bị tắt đột ngột, RQ có thể đánh dấu job bị gián đoạn là thất bại.
-- Khi nâng phiên bản yt-dlp, cập nhật cặp phiên bản yt-dlp và yt-dlp-ejs trong `requirements.txt`, build lại, chạy test và xác nhận với nguồn thật. Thay đổi phía YouTube có thể ảnh hưởng kết quả.
 - Dừng bằng `docker compose down`. Giữ các volume nếu muốn giữ dữ liệu đang còn hạn.
+
+### Cập nhật yt-dlp tự động
+
+Với bản cài hiện có, khi hàng đợi đã rảnh, chạy `docker compose up -d --build --wait` một lần để thêm dịch vụ `ytdlp-update` và gắn volume `ytdlp` cho API và worker. Nếu đang chạy nhiều worker, giữ nguyên tham số `--scale worker=...` hoặc file Compose production. Các lần cập nhật yt-dlp tiếp theo diễn ra trong Docker khi cụm đang chạy.
+
+- Mặc định `YTDLP_AUTO_UPDATE=true` và `YTDLP_UPDATE_INTERVAL=86400` (giây, tối thiểu 3600). Dịch vụ kiểm tra PyPI ngay khi khởi động, sau đó mỗi 24 giờ. Khi có lỗi, dịch vụ giữ bản đang dùng và thử lại sau một giờ.
+- Chỉ cài bản ổn định mới hơn vào thư mục tạm. Pip lấy gói `yt-dlp[default]` và các phụ thuộc dạng wheel, gồm [bản EJS tương ứng](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Container cập nhật có mạng riêng, không gắn dữ liệu media, không nhận API key hay quyền quản trị Docker.
+- Trước khi kích hoạt, dịch vụ kiểm tra phiên bản, nạp các extractor đã khai báo và thử lấy danh sách MP4 có tiếng của Big Buck Bunny trên YouTube. Nếu IP máy chủ không truy cập được video thử, dịch vụ giữ bản cũ. Kiểm tra này chỉ lấy thông tin nguồn. Dùng `scripts/smoke.py` để thử cả chuỗi tải và xử lý.
+- API và worker đọc cùng volume ở chế độ chỉ đọc. Mỗi tiến trình lấy nguồn dùng một thư mục phiên bản cố định. Khi nâng cấp, các lựa chọn đã trả về vẫn gắn với phiên bản đã chọn định dạng nếu còn khả dụng. Cache cho yêu cầu mới tách theo phiên bản. Giữ bản đang chạy và bản trước, dọn các thư mục cũ khác sau ít nhất 48 giờ.
+- `requirements.txt` vẫn cố định phiên bản dự phòng trong image. FFmpeg, Deno và gói nền của API chỉ thay đổi khi build lại image. `GET /api/v1/stats` trả `data.yt_dlp_version`. Lệnh `pip show` ở Python nền trong container chỉ thấy phiên bản đóng gói sẵn.
+
+Xem trạng thái và nhật ký, hoặc chạy kiểm tra ngay bằng các lệnh sau.
+
+```sh
+docker compose exec -T ytdlp-update python -m app.ytdlp_update status
+docker compose logs --tail=50 ytdlp-update
+docker compose exec -T ytdlp-update python -m app.ytdlp_update once
+```
+
+Nếu phát hiện lỗi sau khi đã kích hoạt, lệnh dưới đây quay về bản trước và bỏ qua bản gặp lỗi cho đến khi có bản mới hơn.
+
+```sh
+docker compose exec -T ytdlp-update python -m app.ytdlp_update rollback
+```
+
+Để tạm dừng kiểm tra tự động mà vẫn dùng phiên bản hiện tại, đặt `YTDLP_AUTO_UPDATE=false` trong `.env` rồi chạy `docker compose up -d --no-deps ytdlp-update`. Cũng dùng lệnh này khi đổi chu kỳ hoặc bật lại. Trong production, thêm `-f docker-compose.yml -f compose.production.yaml` ngay sau `docker compose` nếu đang dùng cả hai file.
 
 ## Kiểm thử
 

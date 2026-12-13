@@ -145,6 +145,15 @@ def test_auth_cache_and_legacy(client):
     assert invalid.status_code == 422
 
 
+def test_change_extractor_refreshes_cache_without_invalidating_tickets(client, monkeypatch):
+    first = extract(client)
+    assert client.post(API + "/extract", json={"url": URL}).json()["cached"]
+    monkeypatch.setattr(main.ytdlp_update, "active_version", lambda: "2099.1.10")
+    assert client.get(API + "/stats").json()["data"]["yt_dlp_version"] == "2099.1.10"
+    assert not client.post(API + "/extract", json={"url": URL}).json()["cached"]
+    assert submit(client, first, action="download", format_id="mp4-1080").status_code == 202
+
+
 def test_job_security_and_cancel(client, monkeypatch):
     key = extract(client)
     assert submit(client, key, action="download", format_id="../foo").status_code == 422

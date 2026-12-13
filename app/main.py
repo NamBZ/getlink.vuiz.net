@@ -14,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from rq import Worker
 
-from app import delivery, jobs, media
+from app import delivery, jobs, media, ytdlp_update
 from app import providers as sources
 from app.config import cfg, db, queue
 from app.models import Extract, Identifier, JobRequest, MediaError
@@ -101,13 +101,15 @@ def stats():
             "queued": queue.count,
             "running": queue.started_job_registry.count,
             "workers": Worker.count(connection=db),
+            "yt_dlp_version": ytdlp_update.active_version(),
         },
     }
 
 
 def resolve(url, owner):
     _, key = sources.normalize(url)
-    cache = "outputs:3:" + hashlib.sha256(key.encode()).hexdigest()
+    extractor = ytdlp_update.active_version()
+    cache = f"outputs:3:{extractor}:" + hashlib.sha256(key.encode()).hexdigest()
     cached = db.get(cache)
     if cached:
         data = json.loads(cached)
@@ -117,7 +119,7 @@ def resolve(url, owner):
         try:
             data = media.source(key)
             ttl = delivery.cache_lifetime(data, cfg.extract_cache_ttl)
-            if ttl:
+            if ttl and data["_private"].get("extractor_version", extractor) == extractor:
                 db.set(cache, json.dumps(data), ex=ttl)
         finally:
             slots.release()

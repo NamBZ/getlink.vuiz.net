@@ -3,6 +3,7 @@ import hmac
 import json
 import time
 import uuid
+from urllib.parse import quote
 
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
@@ -114,5 +115,6 @@ def state(job):
     if remaining <= 0 or not path_for(job.id, result).is_file():
         return {**value, "status": "expired"}
     base = str(cfg.public_base_url).rstrip("/")
-    link = f"{base}/api/v1/files/{job.id}?expires={expires}&token={signature(job.id, expires)}"
+    name = quote(result["filename"], safe="")
+    link = f"{base}/api/v1/files/{job.id}/{name}?expires={expires}&token={signature(job.id, expires)}"
     return {**value, **outcome, "result": {**result, "download_url": link, "expires_in": remaining}}

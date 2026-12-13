@@ -59,7 +59,7 @@ Gửi `Authorization: Bearer <API_KEY>` và `X-Getlink-Owner: <mã phiên ẩn d
 | POST | `/api/v1/jobs` | HTTP 202, nhận `data.job_id` |
 | GET | `/api/v1/jobs/{job_id}` | Trạng thái, tiến độ và kết quả |
 | DELETE | `/api/v1/jobs/{job_id}` | Hủy khi đang chờ hoặc đang xử lý |
-| GET, HEAD | `/api/v1/files/{job_id}?expires=...&token=...` | Tải file đã ký, hỗ trợ Range |
+| GET, HEAD | `/api/v1/files/{job_id}/{filename}?expires=...&token=...` | Tải file đã ký, hỗ trợ Range |
 | GET | `/api/v1/providers` | Nguồn được hỗ trợ |
 | GET | `/api/v1/stats` | Số worker và số job đang chờ, đang chạy |
 | GET | `/api/v1/health` | Kiểm tra API và kết nối Redis |
@@ -96,6 +96,8 @@ Nếu có MP3 phát trực tiếp, API ưu tiên `mp3-original` với metadata g
 {"extract_id":"0123456789abcdef0123456789abcdef","action":"convert","output":"mp3","bitrate":192}
 ```
 
+Liên kết `download_url` đã ký dùng được cho tải trực tiếp, `HEAD` và `Range` mà không cần `Referer`. Khi trang khác nguồn nhúng file qua `<audio>`, `<video>`, `<embed>`, `<object>` hoặc khung, API trả 403 (`embedding_forbidden`) nếu trình duyệt gửi thông tin nhúng qua `Sec-Fetch-Dest`. FastAPI và Nginx đặt `Cross-Origin-Resource-Policy: same-origin` trên file. Giữ header này khi dùng reverse proxy. Người có liên kết hợp lệ vẫn có thể tải file trong thời hạn chữ ký.
+
 ### Tốc độ ghép MP4
 
 Mặc định `MP4_VIDEO_MODE=auto`. Worker ưu tiên nguồn H.264 và âm thanh AAC. Khi nguồn là H.264, AV1, VP9 hoặc HEVC, FFmpeg giữ nguyên hình và ghép vào MP4. Nếu tiếng chưa ở dạng AAC, worker chỉ chuyển phần tiếng. Worker chuyển hình sang H.264 nếu codec không được hỗ trợ hoặc bước ghép và kiểm tra MP4 thất bại.
@@ -104,7 +106,7 @@ Một số thiết bị cũ có thể không phát được AV1, VP9 hoặc HEVC
 
 ### Tên file và metadata
 
-Tên có dạng `[vuiz.net] Nghệ sĩ - Tiêu đề [chất lượng].đuôi`, ví dụ `[vuiz.net] Blender - Big Buck Bunny [1080p].mp4` và `[vuiz.net] Blender - Big Buck Bunny [192 kbps].mp3`. API giữ Unicode, loại ký tự cấm trong tên file và dùng tên này trong `Content-Disposition` của file đã xử lý.
+Tên có dạng `[vuiz.net] Nghệ sĩ - Tiêu đề [chất lượng].đuôi`, ví dụ `[vuiz.net] Blender - Big Buck Bunny [1080p].mp4` và `[vuiz.net] Blender - Big Buck Bunny [192 kbps].mp3`. API loại ký tự cấm và đặt tên file ở cuối đường dẫn `download_url` để trình quản lý tải xuống nhận được cả tên và phần mở rộng. `Content-Disposition` chứa `filename` dạng ASCII và `filename*` dạng UTF-8 có dấu. Các liên kết cũ chỉ có `{job_id}` vẫn dùng được đến khi hết hạn.
 
 Worker ghi ID3v2.3 cho MP3, gồm tiêu đề, nghệ sĩ, album, nghệ sĩ album, nguồn, ghi chú và ảnh bìa JPEG nhúng. Khi thiếu nghệ sĩ, dùng tên người đăng hoặc dịch vụ. Khi thiếu album, dùng tiêu đề. Ngày, thể loại, số bài, số đĩa, nhạc sĩ, bản quyền và nhà phát hành được điền theo dữ liệu có sẵn. Worker ưu tiên thumbnail của nguồn, tiếp đến ảnh trong file hoặc khung hình video. Nếu chỉ có âm thanh và thiếu ảnh, worker tạo ảnh dạng sóng.
 

@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from urllib.parse import quote
 
 
 def text(value):
@@ -44,6 +45,16 @@ def tags_for(raw, link, service):
         comment=text(raw.get("description")) or link,
     )
     return {k: v for k, v in result.items() if v}
+
+
+def content_disposition(name: str) -> str:
+    # Keep the plain filename first for download managers that do not read filename*.
+    plain = unicodedata.normalize("NFD", name.replace("đ", "d").replace("Đ", "D"))
+    plain = plain.encode("ascii", "ignore").decode("ascii")
+    plain = re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|;%]+', " ", plain)
+    fallback = " ".join(plain.split())
+    encoded = quote(name, safe="")
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
 
 
 def filename(tags, quality, ext, video_title=None):

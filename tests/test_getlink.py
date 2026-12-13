@@ -1,6 +1,7 @@
 import os
 import subprocess
 import time
+from urllib.parse import quote, urlsplit
 
 import fakeredis
 import pytest
@@ -182,6 +183,27 @@ def test_job_security_and_cancel(client, monkeypatch):
     assert submit(client, key, **opts).status_code == 202
 
 
+@pytest.mark.parametrize("x_accel", [False, True])
+@pytest.mark.parametrize(
+    ("destination", "site"),
+    [("audio", "cross-site"), ("video", "same-site"), ("audio", None), ("object", "cross-site")],
+)
+def test_signed_file_rejects_foreign_embeds(client, monkeypatch, x_accel, destination, site):
+    monkeypatch.setattr(cfg, "x_accel", x_accel)
+    job_id = "a" * 32
+    expires = int(time.time()) + 60
+    link = f"{API}/files/{job_id}?expires={expires}&token={jobs.signature(job_id, expires)}"
+    headers = {"Sec-Fetch-Dest": destination, "Range": "bytes=0-3"}
+    if site:
+        headers["Sec-Fetch-Site"] = site
+    for method in ("GET", "HEAD"):
+        response = client.request(method, link, headers=headers)
+        assert response.status_code == 403
+        assert "x-accel-redirect" not in response.headers
+        if method == "GET":
+            assert response.json()["error"] == "embedding_forbidden"
+
+
 @pytest.mark.parametrize(
     ("options", "ext"),
     [
@@ -235,9 +257,37 @@ def test_real_media_job(client, monkeypatch, options, ext):
     assert result["result"]["processing_seconds"] > 0
     assert result["result"]["processing_mode"] == ("mp3" if ext == "mp3" else "remux")
     link = result["result"]["download_url"]
-    assert result["result"]["filename"].endswith("." + ext)
-    assert client.get(link).status_code == 200
-    assert client.get(link, headers={"Range": "bytes=0-3"}).status_code == 206
+    name = result["result"]["filename"]
+    assert name.endswith("." + ext)
+    encoded = quote(name, safe="")
+    parsed = urlsplit(link)
+    assert parsed.path == f"{API}/files/{job['job_id']}/{encoded}"
+    legacy = parsed._replace(path=f"{API}/files/{job['job_id']}").geturl()
+    fallback = name.replace("Mỹ Tâm - Video thử", "My Tam - Video thu")
+    disposition = f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+    navigation = {
+        "Sec-Fetch-Site": "same-site",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+    }
+    for response, expected in [
+        (client.get(link, headers=navigation), 200),
+        (client.get(legacy), 200),
+        (client.head(link), 200),
+        (client.get(link, headers={"Range": "bytes=0-3"}), 206),
+    ]:
+        assert response.status_code == expected
+        assert response.headers["cross-origin-resource-policy"] == "same-origin"
+        assert response.headers["content-disposition"] == disposition
+    assert client.get(link.replace(encoded, "wrong.mp3")).status_code == 403
+    with monkeypatch.context() as patch:
+        patch.setattr(cfg, "x_accel", True)
+        accelerated = client.head(link)
+        assert accelerated.headers["content-disposition"] == disposition
+        assert accelerated.headers["x-accel-redirect"] == f"/_media/{job['job_id']}.{ext}"
+    playback = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "audio" if ext == "mp3" else "video"}
+    assert client.get(link, headers=playback).status_code == 200
+    assert client.get(link, headers={**playback, "Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert client.get(link[:-1] + ("1" if link[-1] != "1" else "0")).status_code == 403
     file = next(cfg.downloads.iterdir())
     assert result["result"]["filename"].startswith("[vuiz.net] Mỹ Tâm - Video thử [")
@@ -484,6 +534,16 @@ def test_no_silent_video():
     }
     with pytest.raises(MediaError, match="no_audio"):
         formats.metadata(raw, dict(duration=10, height=1000, bytes=10000), *providers.normalize(URL))
+
+
+def test_download_disposition_preserves_unicode_and_uses_safe_ascii_fallback():
+    name = naming.filename({"artist": "Đen", "title": "Đi về nhà; 100%20 #1"}, "320 kbps", "mp3")
+    header = naming.content_disposition(name)
+    assert header.isascii()
+    assert header.startswith('attachment; filename="[vuiz.net] Den - Di ve nha')
+    assert header.endswith("filename*=UTF-8''" + quote(name, safe=""))
+    assert "%20" not in header.split("filename*=")[0]
+    assert header.count(";") == 2
 
 
 def test_safe_name():

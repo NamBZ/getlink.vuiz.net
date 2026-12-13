@@ -5,16 +5,15 @@ import threading
 import time
 import uuid
 from typing import Annotated
-from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, Query, Response
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from rq import Worker
 
-from app import delivery, jobs, media, ytdlp_update
+from app import delivery, jobs, media, naming, ytdlp_update
 from app import providers as sources
 from app.config import cfg, db, queue
 from app.models import Extract, Identifier, JobRequest, MediaError
@@ -50,6 +49,7 @@ Owner = Annotated[str, Depends(owner_id)]
 errors = {
     "unauthorized": 401,
     "invalid_token": 403,
+    "embedding_forbidden": 403,
     "job_not_found": 404,
     "extract_expired": 410,
     "expired": 410,
@@ -189,29 +189,47 @@ def cancel_job(job_id: Identifier, owner: Owner):
     return {"success": True, "data": jobs.cancel(jobs.fetch(job_id, owner))}
 
 
-@app.head("/api/v1/files/{job_id}", include_in_schema=False)
+# Keep existing signed links valid until they expire.
+@app.api_route("/api/v1/files/{job_id}", methods=["GET", "HEAD"], include_in_schema=False)
+@app.head("/api/v1/files/{job_id}/{filename}", include_in_schema=False)
 @app.get(
-    "/api/v1/files/{job_id}",
+    "/api/v1/files/{job_id}/{filename}",
     response_class=FileResponse,
     description="Use the signed download_url returned by a completed job. Supports byte ranges.",
 )
-def download(job_id: Identifier, expires: int, token: Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")]):
+def download(
+    request: Request,
+    job_id: Identifier,
+    expires: int,
+    token: Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")],
+    filename: str | None = None,
+):
     if not hmac.compare_digest(token, jobs.signature(job_id, expires)):
         raise MediaError("invalid_token")
     if expires <= int(time.time()):
         raise MediaError("expired")
+    # Vuiz downloads use a cross-origin link with no Referer. Only restrict embedded resources.
+    destination = request.headers.get("sec-fetch-dest")
+    if destination in {"audio", "video", "embed", "object", "iframe", "frame"} and (
+        request.headers.get("sec-fetch-site") != "same-origin"
+    ):
+        raise MediaError("embedding_forbidden")
     result = jobs.state(jobs.fetch(job_id)).get("result")
     if not result or result["expires_at"] != expires:
         raise MediaError("expired")
+    if filename is not None and filename != result["filename"]:
+        raise MediaError("invalid_token")
     path = jobs.path_for(job_id, result)
+    disposition = naming.content_disposition(result["filename"])
     if cfg.x_accel:
         return Response(
-            headers={
-                "X-Accel-Redirect": "/_media/" + path.name,
-                "Content-Disposition": "attachment; filename*=UTF-8''"
-                + quote(result["filename"], safe=""),
-            }
+            headers={"X-Accel-Redirect": "/_media/" + path.name, "Content-Disposition": disposition}
         )
     return FileResponse(
-        path, filename=result["filename"], headers={"Cache-Control": "private, no-store"}
+        path,
+        headers={
+            "Content-Disposition": disposition,
+            "Cache-Control": "private, no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
     )

@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
 
@@ -72,12 +72,16 @@ def main():
             flush=True,
         )
         url = urlsplit(result["download_url"])
+        assert unquote(url.path.rsplit("/", 1)[-1]) == result["filename"]
         req = urllib.request.Request(
             origin + url.path + "?" + url.query, headers={"Range": "bytes=0-127"}
         )
         with urllib.request.urlopen(req, timeout=10) as response:
             assert response.status == 206 and len(response.read()) == 128
-            assert "attachment" in response.headers["Content-Disposition"]
+            disposition = response.headers["Content-Disposition"]
+            assert disposition.startswith('attachment; filename="')
+            assert unquote(disposition.split("filename*=UTF-8''", 1)[1]) == result["filename"]
+            assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
             print("Range OK", result["ext"], result["filesize"], flush=True)
 
 

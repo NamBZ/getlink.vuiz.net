@@ -1,0 +1,8 @@
+**
+!app
+!app/**
+!requirements.txt
+!requirements-dev.txt
+!tests
+!tests/**
+**/__pycache__/

@@ -1,0 +1,150 @@
+# Vuiz Getlink API
+
+Dịch vụ Python cho `vuiz.net/getlink` dùng yt-dlp để tìm nguồn video, FFmpeg để ghép hoặc chuyển đổi và Redis/RQ để chạy job. Mọi nguồn video đều có đầu ra **MP4 có tiếng** nếu tìm thấy đủ luồng. **Chỉ video YouTube** có thêm tùy chọn MP3.
+
+API nhận URL từng video công khai trên 30 dịch vụ.
+
+- YouTube (cả Shorts), TikTok, Instagram, Facebook, X/Twitter, Vimeo, Dailymotion, Douyin, Bilibili và Streamable.
+- Twitch (clip và video đã lưu), Kick (clip và video đã lưu), Pinterest, Odysee, TED, VK Video, Weibo, Niconico, 9GAG và Loom.
+- Internet Archive, VideoPress, BitChute, JW Player, CNN, Fox News, Daily Mail, Stream.cz, Weverse (video và bản phát lại) và Bluesky.
+
+Xem `GET /api/v1/providers` để lấy danh sách miền. Một dịch vụ có thể giới hạn theo khu vực, yêu cầu đăng nhập hoặc từ chối một URL cụ thể. Không xử lý playlist, livestream đang phát, DRM hay nội dung cần tài khoản. Chỉ tải nội dung bạn có quyền sử dụng.
+
+## Chạy trên máy phát triển
+
+Trên Windows với Docker Engine trong Ubuntu WSL, chạy từ thư mục dự án bằng PowerShell.
+
+```powershell
+.\scripts\start.ps1
+```
+
+Giữ terminal mở nếu WSL tự dừng khi không có tiến trình tương tác. Script tạo `.env` khi chưa có, giữ nguyên khóa hiện tại và chờ API sẵn sàng. Dừng cụm dịch vụ từ terminal khác bằng `wsl -d Ubuntu -- docker compose down`.
+
+Trên Linux hoặc máy có Docker Compose trực tiếp, dùng các lệnh sau.
+
+```sh
+python3 scripts/init_env.py
+docker compose up -d --build --wait
+docker compose ps
+curl -fsS http://127.0.0.1:8080/api/v1/health
+```
+
+Mở [Swagger](http://localhost:8080/docs) và chọn **Authorize**. Dùng giá trị `API_KEY` trong `.env` trên máy phát triển. Tránh đưa khóa vào frontend hoặc log. Khi đổi cổng, cập nhật cả `PORT` và `PUBLIC_BASE_URL`.
+
+## Kết nối Vuiz.net
+
+Laravel dùng `YtdlpClient` để gửi khóa và mã chủ sở hữu được tạo từ phiên trình duyệt. Điền hai biến sau trong `.env` của Laravel. Thay giá trị minh họa của khóa bằng cùng giá trị `API_KEY` bên Python.
+
+```dotenv
+YTDLP_GETLINK_URL=http://127.0.0.1:8080
+YTDLP_API_KEY=<cùng khóa với API Python>
+```
+
+Sau khi cập nhật cấu hình, chạy `php artisan i18n:generate` và `npm run build` trong thư mục Laravel. Nếu dùng cache cấu hình hoặc route, tạo lại cache theo quy trình triển khai của Vuiz. Để tắt tích hợp mới, bỏ trống `YTDLP_GETLINK_URL`. Provider YouTube sẽ dùng lại `YTDLP_API_URL`.
+
+Các dịch vụ nhạc dùng lại provider gốc của Laravel. Giữ `YTDLP_API_URL` trỏ tới API cũ phục vụ YouTube Music ngay cả khi bật API video. SoundCloud và Mixcloud dùng lại provider riêng. Bandcamp không có provider trong danh sách nhạc gốc. Python từ chối các URL nhạc này.
+
+Trên [trang video cục bộ](http://127.0.0.1:8000/getlink/video), dán URL và chọn một dòng chất lượng trong tab **Video** hoặc **Audio**. **Down** tải trực tiếp từ nguồn. **Render & Down** tạo job rồi tự tải khi xong. Có thể chuyển tab để chọn định dạng khác trong lúc chờ. Nút **Down** sau khi render cho phép tải lại file đã tạo cho đến khi hết hạn.
+
+Vue gửi POST tới Laravel qua các action `job-create`, `job-status`, `job-cancel`. Mỗi thao tác dùng ticket, chữ ký và CSRF của Vuiz. Kiểm tra trạng thái mỗi 3 giây có hạn mức riêng. Người dùng vẫn có thể dùng các provider khác của Laravel.
+
+## API cho backend
+
+Gửi `Authorization: Bearer <API_KEY>` và `X-Getlink-Owner: <mã phiên ẩn danh>` với cùng giá trị trong suốt một luồng. Nếu bỏ header chủ sở hữu, các request dùng chung phạm vi mặc định. Chỉ đặt header này từ backend đáng tin cậy. Health check và link file đã ký không cần Bearer.
+
+| Phương thức | Đường dẫn | Kết quả |
+|---|---|---|
+| POST | `/api/v1/extract` | Metadata, `data.extract_id` và `data.download_links` |
+| GET | `/info?url=...` | Dạng tương thích Laravel gồm `info`, `downloads`, `extract_id` |
+| POST | `/api/v1/jobs` | HTTP 202, nhận `data.job_id` |
+| GET | `/api/v1/jobs/{job_id}` | Trạng thái, tiến độ và kết quả |
+| DELETE | `/api/v1/jobs/{job_id}` | Hủy khi đang chờ hoặc đang xử lý |
+| GET, HEAD | `/api/v1/files/{job_id}?expires=...&token=...` | Tải file đã ký, hỗ trợ Range |
+| GET | `/api/v1/providers` | Nguồn được hỗ trợ |
+| GET | `/api/v1/stats` | Số worker và số job đang chờ, đang chạy |
+| GET | `/api/v1/health` | Kiểm tra API và kết nối Redis |
+
+### Lấy thông tin
+
+```json
+{"url":"https://youtu.be/YE7VzlLtp-4"}
+```
+
+Đọc `data.download_links.video` cho MP4 có tiếng và `data.download_links.audio` cho MP3. Mỗi lựa chọn có `format_id`, `quality`, `type`, `mimeType`, `filename` và `requires_job`. Ngoài YouTube, nhóm `audio` luôn rỗng và cả hai cách tạo job MP3 đều trả HTTP 422. API giữ thông tin các luồng hình và tiếng rời trong Redis.
+
+Nếu nguồn chỉ có hình và không có luồng âm thanh để ghép, API trả HTTP 422 với `no_audio`. Khi thiếu thời lượng, API có thể tính từ danh sách HLS đã kết thúc hoặc dùng FFprobe đọc phần đầu file MP4. Mỗi lần kiểm tra giới hạn ở 256 KiB dữ liệu. Nếu vẫn không xác định được thời lượng hoặc vượt giới hạn, API trả `unsupported_duration`.
+
+### Tải trực tiếp hoặc tạo job
+
+- Khi `requires_job=false`, dùng ngay `url` từ nguồn. API chỉ đọc thử phần đầu file qua HTTPS không kèm cookie. API loại các URL có dấu hiệu ràng buộc IP, cần header riêng hoặc có chính sách truy cập không xác minh được. URL trực tiếp có thể hết hạn trước `extract_id`.
+- Máy chủ không thể xác nhận khả năng truy cập từ mọi IP. Vue tải từ trình duyệt với `credentials: "omit"` và lưu theo `filename`. Nếu CDN chặn CORS hoặc link hết hạn, người dùng có thể mở link nguồn hoặc yêu cầu job cho cùng `format_id`. Khi mở link gốc, CDN và trình duyệt có thể tự đặt tên file.
+- Khi `requires_job=true`, gửi `POST /api/v1/jobs`. Worker lấy lại nguồn, ghép hoặc chuyển đổi rồi kiểm tra cả hình lẫn tiếng bằng FFprobe.
+
+Dùng `extract_id` và `format_id` từ cùng kết quả extract. Hai ví dụ dưới đây minh họa cách chọn MP4 720p hoặc MP3 192 kbps.
+
+```json
+{"extract_id":"0123456789abcdef0123456789abcdef","action":"download","format_id":"mp4-720"}
+```
+
+```json
+{"extract_id":"0123456789abcdef0123456789abcdef","action":"download","format_id":"mp3-192"}
+```
+
+Nếu có MP3 phát trực tiếp, API ưu tiên `mp3-original` với metadata gốc. Các nguồn cần chuyển đổi có các mức 128, 192, 256 và 320 kbps. Khi có `mp3-192`, ví dụ sau tương đương với job MP3 phía trên.
+
+```json
+{"extract_id":"0123456789abcdef0123456789abcdef","action":"convert","output":"mp3","bitrate":192}
+```
+
+### Tốc độ ghép MP4
+
+Mặc định `MP4_VIDEO_MODE=auto`. Worker ưu tiên nguồn H.264 và âm thanh AAC. Khi nguồn là H.264, AV1, VP9 hoặc HEVC, FFmpeg giữ nguyên hình và ghép vào MP4. Nếu tiếng chưa ở dạng AAC, worker chỉ chuyển phần tiếng. Worker chuyển hình sang H.264 nếu codec không được hỗ trợ hoặc bước ghép và kiểm tra MP4 thất bại.
+
+Một số thiết bị cũ có thể không phát được AV1, VP9 hoặc HEVC. Để buộc các job MP4 xuất H.264, đặt `MP4_VIDEO_MODE=h264` trong `.env` rồi chạy `docker compose up -d --no-deps --force-recreate worker` khi worker đã rảnh. Cách này tốn thêm thời gian với nguồn khác H.264, nhất là 4K. Các link trực tiếp vẫn giữ codec gốc.
+
+### Tên file và metadata
+
+Tên có dạng `[vuiz.net] Nghệ sĩ - Tiêu đề [chất lượng].đuôi`, ví dụ `[vuiz.net] Blender - Big Buck Bunny [1080p].mp4` và `[vuiz.net] Blender - Big Buck Bunny [192 kbps].mp3`. API giữ Unicode, loại ký tự cấm trong tên file và dùng tên này trong `Content-Disposition` của file đã xử lý.
+
+Worker ghi ID3v2.3 cho MP3, gồm tiêu đề, nghệ sĩ, album, nghệ sĩ album, nguồn, ghi chú và ảnh bìa JPEG nhúng. Khi thiếu nghệ sĩ, dùng tên người đăng hoặc dịch vụ. Khi thiếu album, dùng tiêu đề. Ngày, thể loại, số bài, số đĩa, nhạc sĩ, bản quyền và nhà phát hành được điền theo dữ liệu có sẵn. Worker ưu tiên thumbnail của nguồn, tiếp đến ảnh trong file hoặc khung hình video. Nếu chỉ có âm thanh và thiếu ảnh, worker tạo ảnh dạng sóng.
+
+### Kiểm tra kết quả
+
+Đọc `data.status` mỗi 3–5 giây. Các trạng thái đang xử lý gồm `queued`, `extracting`, `downloading`, `processing`. Tiến độ tải dựa trên số byte khi nguồn cung cấp tổng dung lượng. Tiến độ FFmpeg dựa trên thời lượng. Khi `completed`, dùng nguyên `data.result.download_url` và kiểm tra `expires_in`. Dừng kiểm tra khi `failed`, `cancelled` hoặc `expired`.
+
+Khi FFmpeg chạy, `data.processing_mode` cho biết cách xử lý. Khi hoàn tất, `data.result` chứa `processing_mode`, `audio_codec`, `video_codec` (với MP4) và `processing_seconds`. Thời gian này tính từ sau khi tải xong đến khi kiểm tra xong file đầu ra, gồm cả bước ghi metadata cho MP3.
+
+| `processing_mode` | Thao tác |
+|---|---|
+| `remux` | Ghép MP4, giữ nguyên cả hình và tiếng |
+| `encode_audio` | Giữ hình và chuyển tiếng sang AAC |
+| `encode_video` | Mã hóa hình sang H.264 và chuyển tiếng sang AAC nếu cần |
+| `mp3` | Xuất MP3 kèm metadata và ảnh bìa |
+
+Job trùng cùng phiên và thông số trong lúc đang chạy sẽ trả lại ID cũ. Sau khi file hết hạn, trạng thái còn được giữ thêm khoảng 10 phút. API trả 404 nếu job không tồn tại hoặc thuộc phiên khác, 410 nếu extract hoặc file đã hết hạn, 429 khi hết chỗ trong hàng đợi. Khi worker gặp lỗi tạm thời `source_unavailable`, nó thử lấy lại nguồn trong thời hạn của job. Lỗi bị giới hạn hoặc bị từ chối truy cập cần được xử lý theo trạng thái nguồn.
+
+## Vận hành
+
+- Nginx chỉ lắng nghe trên `127.0.0.1:8080` theo mặc định. Trên máy chủ thật, đặt `PUBLIC_BASE_URL=https://getlink.vuiz.net`, `DOCS_ENABLED=false` và cấu hình reverse proxy HTTPS tới Nginx. Chỉ cần công khai đường dẫn tải file đã ký nếu Laravel dùng mạng nội bộ.
+- FastAPI và worker chạy bằng user riêng. Redis dùng AOF, volume `queue` và không mở cổng ra host. Nginx chỉ đọc volume `media`. Không chia sẻ Redis chứa hàng đợi với client bên ngoài.
+- Mặc định extract được cache tối đa 5 phút. Mã extract hợp lệ 30 phút. File hoàn tất có hạn 60 phút, được dọn mỗi 5 phút. Job có thời hạn 30 phút, tối đa 3 job đang hoạt động mỗi phiên. Xem [.env.example](.env.example) để chỉnh giới hạn.
+- Mỗi file tối đa 1 GiB, thời lượng 2 giờ, độ cao 2160 px. Worker dừng khi dung lượng đĩa trống xuống dưới 512 MiB. Cần dự phòng chỗ cho cả đầu vào và file xuất.
+- Theo dõi bằng `docker compose logs --tail=100 api worker cleanup`. Tăng số worker trên cùng máy bằng `docker compose up -d --scale worker=2`. Mỗi worker xử lý một job.
+- Trước khi cập nhật, kiểm tra `GET /api/v1/stats`. Khi dừng hoặc thay container, Docker chờ worker hoàn tất job đang chạy trong tối đa `JOB_TIMEOUT` giây. Giữ WSL hoạt động đến khi hoàn tất. Nếu tiến trình bị tắt đột ngột, RQ có thể đánh dấu job bị gián đoạn là thất bại.
+- Khi nâng phiên bản yt-dlp, cập nhật cặp phiên bản yt-dlp và yt-dlp-ejs trong `requirements.txt`, build lại, chạy test và xác nhận với nguồn thật. Thay đổi phía YouTube có thể ảnh hưởng kết quả.
+- Dừng bằng `docker compose down`. Giữ các volume nếu muốn giữ dữ liệu đang còn hạn.
+
+## Kiểm thử
+
+Bộ test kiểm tra URL từng dịch vụ, điều kiện tải trực tiếp, định dạng đầu ra, metadata và ảnh bìa, Redis giả lập với RQ, xác thực phiên, hủy job, giới hạn, chữ ký, dọn file và xử lý FFmpeg thật trên dữ liệu tự tạo.
+
+```sh
+docker build --target test -t vuiz-getlink:test .
+docker run --rm --network none vuiz-getlink:test
+```
+
+Khi dịch vụ đã chạy, dùng Python có `python-dotenv` để thử cả chuỗi trên phim mở [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4) của Blender Foundation. Script chọn một MP4 và một MP3, theo dõi job cần thiết rồi kiểm tra tên file và yêu cầu Range qua Nginx.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke.py
+```

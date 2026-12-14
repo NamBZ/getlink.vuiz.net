@@ -27,11 +27,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate the deployment script and Compose configuration
+      - name: Validate the deployment script
         run: |
           bash -n scripts/deploy.sh
           shellcheck scripts/deploy.sh
-          docker compose -f docker-compose.yml --env-file .env.example config --no-env-resolution --quiet
+
+      - name: Validate Compose with the sample environment
+        run: |
+          # Compose v2 also needs the service-level env_file on the runner.
+          cp .env.example .env
+          docker compose config --quiet
 
       - name: Lint and test in the project image
         run: |

@@ -232,7 +232,7 @@ def render(spec, directory, update, tick):
     command = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
     for path in inputs:
         command += ["-protocol_whitelist", "file", "-i", str(path)]
-    if "audio" not in tracks[-1]:
+    if spec["output"] != "gif" and "audio" not in tracks[-1]:
         raise MediaError("missing_audio")
     output_args = ["-threads", str(cfg.ffmpeg_threads), "-map_metadata", "-1", str(output)]
 
@@ -250,6 +250,28 @@ def render(spec, directory, update, tick):
 
         update(dict(status="processing", processing_mode=mode, progress=80))
         execute(command + args + output_args, cfg.job_timeout, tick, progress)
+
+    if spec["output"] == "gif":
+        if not tracks[0].get("video") or not 0 < spec["duration"] <= 60:
+            raise MediaError("invalid_format")
+        run(
+            [
+                "-map",
+                "0:V:0",
+                "-an",
+                "-t",
+                "60",
+                "-vf",
+                "fps=15,scale=w='min(iw,640)':h='min(ih,640)':force_original_aspect_ratio=decrease:flags=lanczos,"
+                "split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1",
+                "-loop",
+                "0",
+            ],
+            "gif",
+        )
+        if probe(output).get("video") != "gif":
+            raise MediaError("invalid_media")
+        return output, {"processing_mode": "gif", "video_codec": "gif"}
 
     if spec["output"] == "mp3":
         args = ["-map", "0:a:0", "-vn"]

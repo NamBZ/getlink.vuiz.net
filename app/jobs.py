@@ -108,7 +108,7 @@ def state(job):
     if outcome["status"] != "completed":
         return {**value, **outcome}
     result = outcome["result"]
-    if result.get("ext") not in ("mp4", "mp3"):
+    if result.get("ext") not in ("mp4", "mp3", "gif"):
         return {**value, "status": "expired"}
     expires = result["expires_at"]
     remaining = expires - int(time.time())

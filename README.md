@@ -2,11 +2,18 @@
 
 Dịch vụ Python cho `vuiz.net/getlink` dùng yt-dlp để tìm nguồn video, bộ xử lý riêng cho nhạc Suno, FFmpeg để ghép hoặc chuyển đổi và Redis/RQ để chạy job. Trong các nguồn video, chỉ YouTube có thêm tùy chọn MP3.
 
-API nhận URL từng video công khai trên 30 dịch vụ.
+API nhận URL từng video công khai trên 34 dịch vụ.
 
 - YouTube (cả Shorts), TikTok, Instagram, Facebook, X/Twitter, Vimeo, Dailymotion, Douyin, Bilibili và Streamable.
 - Twitch (clip và video đã lưu), Kick (clip và video đã lưu), Pinterest, Odysee, TED, VK Video, Weibo, Niconico, 9GAG và Loom.
 - Internet Archive, VideoPress, BitChute, JW Player, CNN, Fox News, Daily Mail, Stream.cz, Weverse (video và bản phát lại) và Bluesky.
+- Snapchat Spotlight, bài đăng video LinkedIn, video do Tumblr lưu trữ và bài đăng Threads trên cả hai miền `threads.net` và `threads.com`.
+
+Trong GetLink Video, dán đường dẫn tới một bài đăng, Reel, IGTV hoặc Story công khai còn hiệu lực. Với Instagram Highlights và bài đăng có nhiều video, mỗi yêu cầu chỉ chọn một video. Nếu nguồn yêu cầu đăng nhập, dịch vụ không dùng tài khoản hoặc cookie người dùng.
+
+Link rút gọn `pin.it`, `lnkd.in`, `v.douyin.com` và link chia sẻ Facebook, Threads chỉ được mở khi chuyển hướng đến đúng nền tảng. Với Pinterest, chỉ chấp nhận ghim riêng có video.
+
+Tùy chọn MP4 từ TikTok và Douyin có trường `watermark` khi nguồn cung cấp thông tin này. Gửi đúng `format_id` mà API trả về, kể cả hậu tố `-wm`. Với ảnh động X trên `video.twimg.com/tweet_video/`, gửi `action=download` và `format_id=gif`. Worker tạo GIF lặp, tối đa 60 giây, 15 khung hình/giây và cạnh dài 640 px.
 
 Xem `GET /api/v1/providers` để lấy danh sách miền. Không xử lý playlist video, livestream đang phát hay nội dung cần tài khoản. Một nguồn có thể giới hạn theo khu vực hoặc từ chối yêu cầu. Chỉ tải nội dung bạn có quyền sử dụng.
 

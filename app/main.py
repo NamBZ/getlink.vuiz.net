@@ -116,7 +116,8 @@ def publish(data, owner):
         if "requires_conversion" not in entry:
             plans = snapshot.get("plans", {}).values()
             entry["requires_conversion"] = bool(plans) and all(
-                plan["output"] == "mp3" and plan.get("bitrate") and not plan.get("direct")
+                plan["output"] == "gif"
+                or (plan["output"] == "mp3" and plan.get("bitrate") and not plan.get("direct"))
                 for plan in plans
             )
 
@@ -139,7 +140,7 @@ def resolve(url, owner, *, legacy_video=False):
     if legacy_video and provider is sources.SUNO:
         raise MediaError("unsupported_url")
     extractor = ytdlp_update.active_version()
-    version = "suno-mp3-v1" if provider is sources.SUNO else extractor
+    version = "suno-mp3-v1" if provider is sources.SUNO else f"social-v1:{extractor}"
     cache = f"outputs:3:{version}:" + hashlib.sha256(key.encode()).hexdigest()
     cached = db.get(cache)
     if cached:
@@ -152,6 +153,7 @@ def resolve(url, owner, *, legacy_video=False):
             ttl = delivery.cache_lifetime(data, cfg.extract_cache_ttl)
             if (
                 ttl
+                and provider.key not in ("InstagramStory", "FacebookStory")
                 and data.get("is_public", True)
                 and data["_private"].get("extractor_version", extractor) == extractor
             ):

@@ -6,9 +6,9 @@ import sys
 import time
 from pathlib import Path
 
-from app import delivery, formats
+from app import delivery, formats, social
 from app.models import MediaError
-from app.providers import SUNO, normalize
+from app.providers import PAGES, SHORT, SUNO, normalize
 
 
 def network_guard(event, args):
@@ -57,6 +57,8 @@ def run(spec):
     limits = spec["limits"]
     wanted = spec.get("formats", [])
     provider, link = normalize(spec["link"])
+    if provider in SHORT:
+        provider, link = social.expand(provider, link)
     if provider is SUNO:
         from app import suno
 
@@ -131,18 +133,49 @@ def run(spec):
     if wanted:
         options.update(format=select, progress_hooks=[progress])
     from yt_dlp.extractor import get_info_extractor
+    from yt_dlp.utils import DownloadError
 
     with YoutubeDL(options) as ydl:
-        if not get_info_extractor(provider.key).suitable(link):
+        if provider in PAGES:
+            raw = social.public_video(provider, link)
+        elif not get_info_extractor(provider.key).suitable(link):
             raise MediaError("unsupported_url")
-        raw = ydl.extract_info(link, download=False, process=False, ie_key=provider.key)
+        else:
+            try:
+                raw = ydl.extract_info(link, download=False, process=False, ie_key=provider.key)
+            except DownloadError as exc:
+                if (
+                    provider.key not in ("SnapchatSpotlight", "LinkedIn")
+                    or source_error(exc) != "source_unavailable"
+                ):
+                    raise
+                raw = social.public_video(provider, link)
+        if not raw:
+            raise MediaError("unavailable")
         if provider.key == "TikTokVM" and raw.get("_type") == "url":
             target, redirect = normalize(raw["url"])
             if target.key != "TikTok":
                 raise MediaError("unsupported_url")
             raw = ydl.extract_info(redirect, download=False, process=False, ie_key=target.key)
+        if provider.key in ("InstagramStory", "Instagram", "Twitter") and raw.get("_type") in (
+            "playlist",
+            "multi_video",
+        ):
+            # Downloads stay single-video. Never let the generic extractor follow external embeds.
+            raw = next(
+                (
+                    entry
+                    for entry in raw["entries"]
+                    if entry
+                    and entry.get("_type", "video") == "video"
+                    and entry.get("formats")
+                    and (not spec.get("id") or spec["id"] == entry.get("id"))
+                ),
+                {},
+            )
         if (
-            not raw.get("id")
+            not raw
+            or not raw.get("id")
             or raw.get("_type", "video") != "video"
             or spec.get("id")
             and raw["id"] != spec["id"]
@@ -152,7 +185,7 @@ def run(spec):
             info = ydl.process_ie_result(raw, download=False)
             emit(data=formats.metadata(info, limits, provider, link))
             return
-        formats.validate_duration(raw, limits)
+        formats.validate_duration(raw, limits, allow_silent=spec["output"] == "gif")
         ydl.process_ie_result(raw, download=True)
         if spec["output"] == "mp3":
             delivery.save_art(raw, provider.service, Path("artwork"))
@@ -160,14 +193,16 @@ def run(spec):
 
 
 if __name__ == "__main__":
-    from yt_dlp.utils import DownloadError
+    from yt_dlp.utils import DownloadError, ExtractorError
 
     sys.addaudithook(network_guard)
     try:
         run(json.load(sys.stdin))
     except MediaError as exc:
         emit(error=str(exc))
-    except DownloadError as exc:
+    except (DownloadError, ExtractorError) as exc:
         emit(error=source_error(exc))
+    except OSError:
+        emit(error="source_unavailable")
     except Exception:
         emit(error="extractor_error")

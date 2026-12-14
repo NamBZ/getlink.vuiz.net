@@ -17,7 +17,7 @@ def cleanup():
                     continue
                 age = now - path.stat().st_mtime
                 if directory == cfg.downloads and re.fullmatch(
-                    r"[0-9a-f]{32}\.(mp4|m4a|webm|mp3)", path.name
+                    r"[0-9a-f]{32}\.(mp4|m4a|webm|mp3|gif)", path.name
                 ):
                     if age >= cfg.file_ttl:
                         path.unlink(missing_ok=True)

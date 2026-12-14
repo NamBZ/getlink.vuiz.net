@@ -3,6 +3,7 @@
 import math
 import re
 import time
+from urllib.parse import urlsplit
 
 from app import delivery
 from app.models import MediaError
@@ -37,7 +38,7 @@ def kind(fmt, limits):
     return "audio" if audio else None
 
 
-def validate_duration(raw, limits):
+def validate_duration(raw, limits, *, allow_silent=False):
     if (
         raw.get("is_live")
         or raw.get("is_upcoming")
@@ -45,7 +46,7 @@ def validate_duration(raw, limits):
     ):
         raise MediaError("unsupported_duration")
     sources = raw.get("formats") or []
-    if sources and all(f.get("acodec") == "none" for f in sources):
+    if not allow_silent and sources and all(f.get("acodec") == "none" for f in sources):
         raise MediaError("no_audio")
     duration = raw.get("duration")
     if duration is None:
@@ -59,7 +60,15 @@ def validate_duration(raw, limits):
     if duration is None:
         for fmt in reversed(sources):
             if (
-                fmt.get("ext") == "mp4"
+                # On worker refresh yt-dlp may not have inferred ext/protocol yet (X GIFs).
+                (
+                    fmt.get("ext") == "mp4"
+                    or (
+                        not fmt.get("ext")
+                        and delivery.https_url(fmt.get("url"))
+                        and urlsplit(fmt["url"]).path.lower().endswith(".mp4")
+                    )
+                )
                 and fmt.get("protocol") in (None, "https")
                 and not fmt.get("has_drm")
             ):
@@ -71,8 +80,21 @@ def validate_duration(raw, limits):
 
 
 def metadata(raw, limits, provider, link):
-    validate_duration(raw, limits)
     service = provider.service
+    # X stores animated GIFs as silent MP4s in its dedicated tweet_video collection.
+    gifs = [
+        f
+        for f in raw.get("formats") or []
+        if service == "x.com"
+        and (f.get("url") or "").startswith(
+            ("https://video.twimg.com/tweet_video/", "https://pbs.twimg.com/tweet_video/")
+        )
+        and f.get("ext") == "mp4"
+        and kind(f, limits) in ("combined", "silent")
+    ]
+    validate_duration(raw, limits, allow_silent=bool(gifs))
+    if gifs and raw["duration"] > 60:
+        raise MediaError("unsupported_duration")
     video, audio, combined = {}, [], []
     for fmt in raw.get("formats", []):
         group = kind(fmt, limits)
@@ -81,7 +103,10 @@ def metadata(raw, limits, provider, link):
         if group == "combined":
             combined.append(fmt)
         if group in ("combined", "silent"):
-            video.setdefault(fmt.get("height") or 0, []).append(fmt)
+            watermark = None
+            if service in ("tiktok.com", "douyin.com"):
+                watermark = "watermarked" in (fmt.get("format_note") or "").lower()
+            video.setdefault((fmt.get("height") or 0, watermark), []).append(fmt)
 
     tags = tags_for(raw, link, service)
     plans = {}
@@ -90,23 +115,27 @@ def metadata(raw, limits, provider, link):
     deadline = time.monotonic() + 8
     verified_silent = set()
 
-    def add(ext, quality, inputs, bitrate=0, direct=False):
+    def add(ext, quality, inputs, bitrate=0, direct=False, watermark=None):
         size = sum(f.get("filesize") or 0 for f in inputs)
         if size > limits["bytes"]:
             return
         src = inputs[0]
         height = src.get("height") or 0
-        fid = f"mp4-{height}" if ext == "mp4" else f"mp3-{bitrate or 'original'}"
-        name = filename(tags, quality, ext, raw.get("title") if ext == "mp4" else None)
+        fid = {"mp4": f"mp4-{height}", "mp3": f"mp3-{bitrate or 'original'}", "gif": "gif"}[ext]
+        label = quality
+        if watermark is not None:
+            fid += "-wm" if watermark else ""
+            label += " Watermark" if watermark else " No Watermark"
+        name = filename(tags, label, ext, raw.get("title") if ext != "mp3" else None)
         public = {
             "format_id": fid,
             "quality": quality,
             "qualityLabel": quality,
             "type": ext,
-            "mimeType": "video/mp4" if ext == "mp4" else "audio/mpeg",
+            "mimeType": {"mp4": "video/mp4", "mp3": "audio/mpeg", "gif": "image/gif"}[ext],
             "filename": name,
-            "has_audio": True,
-            "has_video": ext == "mp4",
+            "has_audio": ext != "gif",
+            "has_video": ext != "mp3",
             "requires_job": not direct,
             "bitrate": bitrate * 1000
             if bitrate
@@ -115,9 +144,11 @@ def metadata(raw, limits, provider, link):
         }
         if ext == "mp4":
             public.update(height=height, width=src.get("width"))
+        if watermark is not None:
+            public["watermark"] = watermark
         if direct:
             public["url"] = src["url"]
-        links["video" if ext == "mp4" else "audio"].append(public)
+        links["audio" if ext == "mp3" else "video"].append(public)
         plans[fid] = {
             "formats": [
                 {"id": f["format_id"], "ext": f["ext"], "kind": kind(f, limits)} for f in inputs
@@ -157,7 +188,10 @@ def metadata(raw, limits, provider, link):
         key=lambda f: (aac(f), (f.get("audio_channels") or 2) <= 2, f["ext"] == "m4a"),
         reverse=True,
     )
-    for height, choices in sorted(video.items(), reverse=True):
+    if gifs:
+        add("gif", "15 fps", [max(gifs, key=lambda f: f.get("height") or 0)])
+        video.clear()
+    for (height, watermark), choices in sorted(video.items(), reverse=True):
 
         def score(f):
             codec = (f.get("vcodec") or "").lower()
@@ -177,7 +211,7 @@ def metadata(raw, limits, provider, link):
         )
         quality = f"{height}p" if height else "MP4"
         if direct:
-            add("mp4", quality, [direct], direct=True)
+            add("mp4", quality, [direct], direct=True, watermark=watermark)
             continue
         for f in choices:
             parts = [f]
@@ -193,12 +227,12 @@ def metadata(raw, limits, provider, link):
                 if audio_track is None:
                     continue
                 parts.append(audio_track)
-            add("mp4", quality, parts)
+            add("mp4", quality, parts, watermark=watermark)
             break
 
     # Never offer MP3 conversion from a video that the probe found to be silent.
     combined = [f for f in combined if f["format_id"] not in verified_silent]
-    if not (audio or combined):
+    if not (audio or combined or gifs):
         raise MediaError("no_audio")
     if not links["video"]:
         raise MediaError("no_video")

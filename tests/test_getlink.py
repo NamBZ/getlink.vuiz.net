@@ -645,7 +645,10 @@ def test_unlabeled_silent_source_needs_separate_audio(monkeypatch):
 
 def test_catalog_video_and_native_suno(client):
     catalog = client.get(API + "/providers").json()["data"]
-    assert len(catalog) == 31
+    assert len(catalog) == 35
+    assert {"snapchat.com", "linkedin.com", "tumblr.com", "threads.com"} <= {
+        item["service"] for item in catalog
+    }
     assert any(p["service"] == "suno.com" for p in catalog)
     assert not {p["service"] for p in catalog} & {"soundcloud.com", "mixcloud.com", "bandcamp.com"}
     assert all("music.youtube.com" not in p["hosts"] for p in catalog)

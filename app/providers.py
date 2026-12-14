@@ -31,6 +31,52 @@ SUNO = Provider(
     rf"/(?:(?:song|playlist)/{SUNO_ID}|s/[\w-]{{4,64}})",
 )
 
+# These public pages use HTTPS metadata, not yt-dlp's generic extractor.
+PAGES = (
+    Provider(
+        "Threads",
+        "threads.com",
+        ("threads.com", "www.threads.com", "threads.net", "www.threads.net"),
+        r"/(?:@[\w.]+/post|post|t)/[\w-]+",
+    ),
+    Provider(
+        "FacebookStory",
+        "facebook.com",
+        ("facebook.com", "www.facebook.com", "m.facebook.com"),
+        r"/stories/[\w.-]+(?:/[\w=-]+)?",
+    ),
+    Provider(
+        "TumblrPost",
+        "tumblr.com",
+        ("tumblr.com", "www.tumblr.com"),
+        r"/[a-zA-Z0-9][a-zA-Z0-9-]{0,62}/\d+(?:/[\w%-]+)?",
+    ),
+    Provider(
+        "LinkedInShare",
+        "linkedin.com",
+        ("www.linkedin.com", "linkedin.com"),
+        r"/feed/update/urn:li:(?:share|ugcPost):\d+",
+    ),
+)
+
+SHORT = (
+    Provider(
+        "ThreadsShare",
+        "threads.com",
+        ("threads.com", "www.threads.com", "threads.net", "www.threads.net"),
+        r"/share/[\w-]+",
+    ),
+    Provider("PinShare", "pinterest.com", ("pin.it",), r"/[\w-]+"),
+    Provider("LinkedInShort", "linkedin.com", ("lnkd.in",), r"/[\w-]+"),
+    Provider("DouyinShort", "douyin.com", ("v.douyin.com",), r"/[\w-]+"),
+    Provider(
+        "FacebookShare",
+        "facebook.com",
+        ("facebook.com", "www.facebook.com", "m.facebook.com"),
+        r"/share/(?:r|v)/[\w-]+",
+    ),
+)
+
 PROVIDERS = (
     YOUTUBE,
     Provider(
@@ -46,6 +92,24 @@ PROVIDERS = (
         r"/(?:[\w.]+/)?(?:reels?|p|tv)/[\w-]+",
     ),
     Provider(
+        "InstagramStory",
+        "instagram.com",
+        ("www.instagram.com", "instagram.com"),
+        r"/stories/(?:highlights/\d+|[\w.]+(?:/\d+)?)",
+    ),
+    Provider(
+        "SnapchatSpotlight",
+        "snapchat.com",
+        ("www.snapchat.com", "snapchat.com"),
+        r"/(?:@[\w.-]+/)?spotlight/[\w-]+",
+    ),
+    Provider(
+        "LinkedIn",
+        "linkedin.com",
+        ("www.linkedin.com", "linkedin.com"),
+        r"/(?:posts/[\w.%-]+-\d+-\w{4}|feed/update/urn:li:activity:\d+)",
+    ),
+    Provider(
         "Facebook",
         "facebook.com",
         ("facebook.com", "www.facebook.com", "m.facebook.com"),
@@ -55,7 +119,7 @@ PROVIDERS = (
         "Twitter",
         "x.com",
         ("x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"),
-        r"/(?:i/web|[\w-]+)/status/\d+(?:/video/\d+)?",
+        r"/(?:i/web|[\w-]+)/status/\d+(?:/(?:video|photo)/\d+)?",
     ),
     Provider(
         "Vimeo", "vimeo.com", ("vimeo.com", "www.vimeo.com", "player.vimeo.com"), r"/(?:video/)?\d+"
@@ -95,7 +159,18 @@ PROVIDERS = (
     ),
     Provider("KickClip", "kick.com", ("kick.com", "www.kick.com"), r"/[\w-]+/clips/clip_[\w-]+"),
     Provider(
-        "Pinterest", "pinterest.com", ("pinterest.com", "www.pinterest.com"), r"/pin/(?:[\w-]+--)?\d+"
+        "Pinterest",
+        "pinterest.com",
+        (
+            "pinterest.com",
+            "www.pinterest.com",
+            "vn.pinterest.com",
+            "uk.pinterest.com",
+            "in.pinterest.com",
+            "ca.pinterest.com",
+            "au.pinterest.com",
+        ),
+        r"/pin/(?:[\w-]+--)?\d+(?:/sent)?",
     ),
     Provider(
         "LBRY",
@@ -165,7 +240,7 @@ PROVIDERS = (
 
 def catalog():
     hosts = {}
-    for provider in (*PROVIDERS, SUNO):
+    for provider in (*PROVIDERS, *PAGES, *SHORT, SUNO):
         hosts.setdefault(provider.service, set()).update(provider.hosts)
     return [
         {"name": domain.split(".")[0], "service": domain, "hosts": sorted(values)}
@@ -180,12 +255,25 @@ def normalize(url):
         if parts.scheme not in ("http", "https") or re.search(r"[\s\\\x00-\x1f]", url):
             raise ValueError
         path = parts.path.rstrip("/")
+        if any(segment in (".", "..") for segment in path.split("/")):
+            raise ValueError
+        # Accept one blog label only. The canonical URL uses the central Tumblr domain.
+        blog = re.fullmatch(r"([a-z0-9][a-z0-9-]{0,62})\.tumblr\.com", host)
+        if blog and blog[1] != "www":
+            post = re.fullmatch(r"/(?:post|video)/(\d+)(?:/[^/]+)?", path, re.ASCII)
+            if not post:
+                raise ValueError
+            host, path = "www.tumblr.com", f"/{blog[1]}/{post[1]}"
+        if host in ("tumblr.com", "www.tumblr.com"):
+            path = re.sub(r"^/(?:blog/view|video)/", "/", path)
+        if host in ("www.linkedin.com", "linkedin.com"):
+            path = re.sub("%3a", ":", path, flags=re.I)
         if host in ("youtu.be", "www.youtu.be"):
             path = "/embed" + path
         if host in ("kick.com", "www.kick.com") and re.fullmatch(r"/[\w-]+", path, re.ASCII):
             (clip,) = parse_qs(parts.query, max_num_fields=64).get("clip", [])
             path += "/clips/" + clip
-        for item in (*PROVIDERS, SUNO):
+        for item in (*PROVIDERS, *PAGES, *SHORT, SUNO):
             if host not in item.hosts:
                 continue
             if not re.fullmatch(item.path, path, re.ASCII):
@@ -195,6 +283,20 @@ def normalize(url):
                 host = "suno.com"
                 if not path.startswith("/s/"):
                     path = path.lower()
+            elif item.key == "SnapchatSpotlight":
+                host, path = "www.snapchat.com", "/spotlight/" + path_id(path)
+            elif item.key == "Threads":
+                host = "www.threads.com"
+            elif item.key == "Twitter":
+                # The extractor treats /photo/1 as a still, even for animated posts.
+                path = path.removesuffix("/photo/1")
+            elif item.key == "Pinterest":
+                host, path = "www.pinterest.com", path.removesuffix("/sent")
+            elif item.key == "TumblrPost":
+                _, name, post_id, *_ = path.split("/")
+                host, path = "www.tumblr.com", f"/{name.lower()}/{post_id}"
+            elif item.key in ("FacebookStory", "InstagramStory", "LinkedInShare", "LinkedIn"):
+                host = "www." + item.service
             elif item is YOUTUBE:
                 if path == "/watch":
                     (key,) = parse_qs(parts.query, max_num_fields=64).get("v", [])

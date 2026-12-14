@@ -1,0 +1,83 @@
+name: Deploy GetLink
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Check SSH, Git, Compose and the live API without updating the VPS
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Never interrupt a running rollout or a worker finishing its current job.
+concurrency:
+  group: getlink-vps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the deployment script and Compose configuration
+        run: |
+          bash -n scripts/deploy.sh
+          shellcheck scripts/deploy.sh
+          docker compose -f docker-compose.yml --env-file .env.example config --no-env-resolution --quiet
+
+      - name: Lint and test in the project image
+        run: |
+          docker build --target test -t vuiz-getlink:ci .
+          docker run --rm --network none vuiz-getlink:ci ruff check --no-cache app tests
+          docker run --rm --network none vuiz-getlink:ci ruff format --check --no-cache app tests
+          docker run --rm --network none vuiz-getlink:ci
+
+      - name: Build production image
+        run: docker build --target runtime -t "vuiz-getlink:$GITHUB_SHA" .
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check or deploy the tested revision over SSH
+        env:
+          VPS_HOST: ${{ secrets.HOST }}
+          VPS_USER: ${{ secrets.USERNAME }}
+          VPS_PORT: ${{ secrets.PORT || '22' }}
+          VPS_KEY: ${{ secrets.PRIVATE_KEY }}
+          VPS_HOST_KEYS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          MODE: ${{ inputs.check_only && 'check' || 'deploy' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${VPS_HOST:?Missing HOST}" "${VPS_USER:?Missing USERNAME}"
+          : "${VPS_KEY:?Missing PRIVATE_KEY}" "${VPS_HOST_KEYS:?Missing SSH_KNOWN_HOSTS}"
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          [[ "$VPS_PORT" =~ ^[0-9]{1,5}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/getlink.XXXXXXXX")
+          trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$VPS_KEY" | tr -d '\r' > "$ssh_dir/key"
+          printf '%s\n' "$VPS_HOST_KEYS" | tr -d '\r' > "$ssh_dir/known_hosts"
+          unset VPS_KEY VPS_HOST_KEYS
+          ssh-keygen -y -P '' -f "$ssh_dir/key" >/dev/null
+          ssh -T -p "$VPS_PORT" -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ForwardAgent=no \
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+            "$VPS_USER@$VPS_HOST" "bash -se -- $GITHUB_SHA $MODE" < scripts/deploy.sh

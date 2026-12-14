@@ -156,6 +156,50 @@ Job trùng cùng phiên và thông số trong lúc đang chạy sẽ trả lại
 - Trước khi cập nhật, kiểm tra `GET /api/v1/stats`. Khi dừng hoặc thay container, Docker chờ worker hoàn tất job đang chạy trong tối đa `JOB_TIMEOUT` giây. Giữ WSL hoạt động đến khi hoàn tất. Nếu tiến trình bị tắt đột ngột, RQ có thể đánh dấu job bị gián đoạn là thất bại.
 - Dừng bằng `docker compose down`. Giữ các volume nếu muốn giữ dữ liệu đang còn hạn.
 
+### Tự động triển khai lên VPS bằng GitHub Actions
+
+[Deploy GetLink](.github/workflows/deploy.yml) chạy khi push lên `main`. CI kiểm tra Bash, Docker Compose, Ruff, pytest và build image production. Sau khi CI đạt, runner gửi [script triển khai](scripts/deploy.sh) qua SSH. VPS tự lấy đúng commit đã kiểm thử từ `origin/main` và build image tại chỗ.
+
+**Chuẩn bị một lần**
+
+VPS cần có bản cài đang chạy trong `~/App/getlink.vuiz.net`, nhánh `main` sạch và file `.env` riêng. Tài khoản SSH cần đọc được `origin` không cần nhập mật khẩu, dùng được `docker` hoặc `sudo -n docker` và có `flock`. Giữ nguyên khóa Git mà VPS đang dùng để đọc GitHub.
+
+Trong [Settings → Secrets and variables → Actions](https://github.com/NamBZ/getlink.vuiz.net/settings/secrets/actions) của repo backend, thêm các **Repository secrets** sau trước khi push workflow lên `main`.
+
+| Tên | Giá trị |
+|---|---|
+| `HOST` | IP hoặc tên miền SSH của VPS |
+| `USERNAME` | Tài khoản sở hữu thư mục deploy, ví dụ `nampt` |
+| `PRIVATE_KEY` | Toàn bộ private key OpenSSH riêng cho GitHub Actions, gồm cả dòng đầu và cuối |
+| `SSH_KNOWN_HOSTS` | Dòng đầy đủ trong `known_hosts` ứng với máy chủ đã xác minh, gồm tên host, loại khóa và public key |
+| `PORT` | Cổng SSH, mặc định `22`. Cổng HTTP của GetLink vẫn do `.env` trên VPS quy định |
+
+Nếu chưa có khóa riêng cho Actions, dùng PowerShell trên máy đã xác minh khóa máy chủ. Thay giá trị `$server` bằng đúng `HOST`. Ví dụ này dùng cổng 22. Nhấn Enter hai lần khi tạo khóa để runner có thể dùng khóa không cần nhập mật khẩu.
+
+```powershell
+$server = 'your-vps-host'
+$key = "$HOME\.ssh\getlink_actions"
+ssh-keygen -t ed25519 -f $key -C 'getlink-actions'
+$publicKey = (Get-Content -Raw "$key.pub").Trim()
+ssh "nampt@$server" "umask 077 && mkdir -p ~/.ssh && echo 'restrict $publicKey' >> ~/.ssh/authorized_keys"
+ssh -o IdentitiesOnly=yes -i $key "nampt@$server" 'cd ~/App/getlink.vuiz.net && git ls-remote --exit-code origin refs/heads/main'
+
+# Sao chép vào PRIVATE_KEY và lưu secret trước khi chạy lệnh tiếp theo.
+Get-Content -Raw $key | Set-Clipboard
+
+# Sao chép vào SSH_KNOWN_HOSTS sau khi đối chiếu fingerprint với VPS.
+ssh-keygen -F $server -l
+ssh-keygen -F $server | Where-Object { $_ -match ' ssh-ed25519 ' } | Set-Clipboard
+```
+
+Nếu dùng cổng khác, thêm `-p <cổng>` khi kết nối SSH và tra `ssh-keygen -F "[tên-máy]:cổng"`. Chỉ dùng khóa máy chủ đã xác minh. Không đưa private key hay nội dung `.env` vào Git.
+
+**Kiểm tra và khôi phục**
+
+- Trong **Actions → Deploy GetLink → Run workflow**, chọn `main`. Giữ `check_only` để kiểm tra SSH, quyền đọc Git, Compose, API qua Nginx, Redis và worker mà không cập nhật VPS. Bỏ chọn để triển khai lại bản mới nhất. Push lên `main` luôn tự triển khai sau khi CI đạt.
+- Workflow bỏ qua commit đã bị thay thế. Script chỉ cập nhật theo kiểu fast-forward, giữ số worker đang chạy (tối thiểu một), dùng lại `.env` và các volume. API có thể gián đoạn ngắn khi thay container. Worker có thời gian hoàn tất job theo `JOB_TIMEOUT`.
+- Khi build, khởi động hoặc kiểm tra sức khỏe thất bại, script thử khôi phục commit và image cũ, đồng thời báo lỗi trên GitHub. Nếu có thay đổi cục bộ trong lúc chạy, script dừng để tránh ghi đè. Khi cần kiểm tra, chạy `sudo -n docker compose ps` và `sudo -n docker compose logs --tail=100 api worker nginx` tại thư mục dự án trên VPS. Để hoàn tác một bản đã triển khai thành công, dùng `git revert` và push commit sửa lỗi lên `main`.
+
 ### Cập nhật yt-dlp tự động
 
 Với bản cài hiện có, khi hàng đợi đã rảnh, chạy `docker compose up -d --build --wait` một lần để thêm dịch vụ `ytdlp-update` và gắn volume `ytdlp` cho API và worker. Nếu đang chạy nhiều worker, giữ nguyên tham số `--scale worker=...` hoặc file Compose production. Các lần cập nhật yt-dlp tiếp theo diễn ra trong Docker khi cụm đang chạy.

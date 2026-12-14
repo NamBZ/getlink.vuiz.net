@@ -3,6 +3,7 @@
 !app/**
 !requirements.txt
 !requirements-dev.txt
+!pyproject.toml
 !tests
 !tests/**
 **/__pycache__/

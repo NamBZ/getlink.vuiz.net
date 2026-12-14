@@ -14,6 +14,7 @@ RUN install -d -o getlink -g getlink /opt/yt-dlp
 FROM base AS test
 COPY requirements-dev.txt ./
 RUN pip install --no-cache-dir -r requirements-dev.txt
+COPY pyproject.toml ./
 COPY app app
 COPY tests tests
 USER getlink

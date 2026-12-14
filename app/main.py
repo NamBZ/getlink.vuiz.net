@@ -106,10 +106,41 @@ def stats():
     }
 
 
-def resolve(url, owner):
-    _, key = sources.normalize(url)
+def publish(data, owner):
+    # Allocate fresh owner-bound handles even on cache hits. No source URLs or plans go to clients.
+    def bind(pipe, entry, snapshot):
+        handle = uuid.uuid4().hex
+        pipe.set(f"outputs:3:{owner}:{handle}", json.dumps(snapshot), ex=cfg.extract_ttl)
+        entry.update(extract_id=handle, expires_in=cfg.extract_ttl)
+        # Only a mandatory transcode changes the result UI. A mux or optional MP3 is per-format.
+        if "requires_conversion" not in entry:
+            plans = snapshot.get("plans", {}).values()
+            entry["requires_conversion"] = bool(plans) and all(
+                plan["output"] == "mp3" and plan.get("bitrate") and not plan.get("direct")
+                for plan in plans
+            )
+
+    snapshot = data.pop("_private")
+    with db.pipeline() as pipe:
+        if data["type"] == "playlist":
+            for track in data["tracks"]:
+                bind(pipe, track, track.pop("_private"))
+            data["requires_conversion"] = bool(data["tracks"]) and all(
+                track["requires_conversion"] for track in data["tracks"]
+            )
+            data["expires_in"] = cfg.extract_ttl
+        else:
+            bind(pipe, data, snapshot)
+        pipe.execute()
+
+
+def resolve(url, owner, *, legacy_video=False):
+    provider, key = sources.normalize(url)
+    if legacy_video and provider is sources.SUNO:
+        raise MediaError("unsupported_url")
     extractor = ytdlp_update.active_version()
-    cache = f"outputs:3:{extractor}:" + hashlib.sha256(key.encode()).hexdigest()
+    version = "suno-mp3-v1" if provider is sources.SUNO else extractor
+    cache = f"outputs:3:{version}:" + hashlib.sha256(key.encode()).hexdigest()
     cached = db.get(cache)
     if cached:
         data = json.loads(cached)
@@ -119,18 +150,16 @@ def resolve(url, owner):
         try:
             data = media.source(key)
             ttl = delivery.cache_lifetime(data, cfg.extract_cache_ttl)
-            if ttl and data["_private"].get("extractor_version", extractor) == extractor:
+            if (
+                ttl
+                and data.get("is_public", True)
+                and data["_private"].get("extractor_version", extractor) == extractor
+            ):
                 db.set(cache, json.dumps(data), ex=ttl)
         finally:
             slots.release()
-    handle = uuid.uuid4().hex
-    snapshot = data.pop("_private")
-    db.set(f"outputs:3:{owner}:{handle}", json.dumps(snapshot), ex=cfg.extract_ttl)
-    return {
-        "success": True,
-        "data": {**data, "extract_id": handle, "expires_in": cfg.extract_ttl},
-        "cached": bool(cached),
-    }
+    publish(data, owner)
+    return {"success": True, "data": data, "cached": bool(cached)}
 
 
 @app.post("/api/v1/extract")
@@ -151,7 +180,7 @@ def index(
 
 @app.get("/info")
 def legacy(url: Annotated[str, Query(max_length=4096)], owner: Owner):
-    response = resolve(url, owner)
+    response = resolve(url, owner, legacy_video=True)
     data = response["data"]
     return {
         "success": True,
@@ -166,6 +195,7 @@ def legacy(url: Annotated[str, Query(max_length=4096)], owner: Owner):
             "thumbnail": data["thumbnail"],
             "service": data["service"],
             "type": data["type"],
+            "requires_conversion": data["requires_conversion"],
             "uploadDate": data["upload_date"],
             "viewCount": data["view_count"],
             "description": data["description"],

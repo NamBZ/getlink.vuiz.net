@@ -3,11 +3,9 @@ import subprocess
 import time
 from urllib.parse import quote, urlsplit
 
-import fakeredis
 import pytest
-from fastapi.testclient import TestClient
 from mutagen.id3 import ID3
-from rq import Queue, SimpleWorker
+from rq import SimpleWorker
 from rq.serializers import JSONSerializer
 from rq.timeouts import TimerDeathPenalty
 from yt_dlp.extractor import get_info_extractor
@@ -19,7 +17,6 @@ from app.models import MediaError
 ID = "YE7VzlLtp-4"
 URL = "https://youtu.be/" + ID
 API = "/api/v1"
-HEADERS = {"Authorization": "Bearer " + cfg.api_key.get_secret_value(), "X-Getlink-Owner": "one"}
 OTHER = {"X-Getlink-Owner": "two"}
 
 
@@ -59,16 +56,9 @@ def fake_info(link):
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    db = fakeredis.FakeRedis()
-    queue = Queue("media", connection=db, serializer=JSONSerializer)
-    for module in (main, jobs):
-        monkeypatch.setattr(module, "db", db)
-        monkeypatch.setattr(module, "queue", queue)
-    monkeypatch.setattr(cfg, "data_dir", tmp_path)
+def client(api_client, monkeypatch):
     monkeypatch.setattr(media, "source", fake_info)
-    with TestClient(main.app, headers=HEADERS) as client:
-        yield client
+    return api_client
 
 
 def extract(client):
@@ -131,6 +121,7 @@ def test_auth_cache_and_legacy(client):
     assert not result["cached"]
     legacy = client.get("/info", params={"url": URL}).json()
     assert legacy["cached"] and legacy["info"]["durationSeconds"] == 1
+    assert result["data"]["requires_conversion"] is legacy["info"]["requires_conversion"] is False
     assert legacy["downloads"]["audio"][0]["bitrate"] == 320000
     assert "_private" not in result["data"]
     assert list(legacy["downloads"]) == ["video", "audio"]
@@ -494,6 +485,7 @@ def test_direct_getlink(client, monkeypatch):
         ),
     )
     out = client.post(API + "/extract", json={"url": URL}).json()["data"]
+    assert out["requires_conversion"] is False
     assert jobs.queue.count == 0
     links = out["download_links"]
     for group, ext in (("video", "mp4"), ("audio", "mp3")):
@@ -651,9 +643,10 @@ def test_unlabeled_silent_source_needs_separate_audio(monkeypatch):
     assert [f["id"] for f in plans["mp3-192"]["formats"]] == ["a"]
 
 
-def test_catalog_video_only(client):
+def test_catalog_video_and_native_suno(client):
     catalog = client.get(API + "/providers").json()["data"]
-    assert len(catalog) == 30
+    assert len(catalog) == 31
+    assert any(p["service"] == "suno.com" for p in catalog)
     assert not {p["service"] for p in catalog} & {"soundcloud.com", "mixcloud.com", "bandcamp.com"}
     assert all("music.youtube.com" not in p["hosts"] for p in catalog)
     other = client.post(API + "/extract", json={"url": "https://streamable.com/a12bc3"}).json()["data"]

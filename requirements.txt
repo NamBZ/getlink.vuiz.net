@@ -1,5 +1,6 @@
 fastapi==0.168.0
 mutagen==1.48.1
+pycryptodomex==3.24.2
 requests==2.34.2
 pydantic-settings==2.16.4
 redis==7.4.1

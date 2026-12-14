@@ -212,7 +212,7 @@ def thumbnails(info, service):
     return list(dict.fromkeys(url for url in urls if https_url(url)))
 
 
-def save_art(info, service, dest):
+def read_art(info, service, limit=MAX_ART):
     for url in thumbnails(info, service)[:5]:
         try:
             with requests.Session() as session:
@@ -226,17 +226,24 @@ def save_art(info, service, dest):
                 ) as response:
                     if response.status_code != 200:
                         continue
-                    data = response.raw.read(MAX_ART + 1)
-                    if len(data) > MAX_ART:
+                    data = response.raw.read(limit + 1)
+                    if len(data) > limit:
                         continue
                     if data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or (
                         data.startswith(b"RIFF") and data[8:12] == b"WEBP"
                     ):
-                        dest.write_bytes(data)
-                        return True
+                        return data
         except (OSError, ValueError, HTTPError, requests.RequestException):
             continue
-    return False
+    return None
+
+
+def save_art(info, service, dest):
+    data = read_art(info, service)
+    if not data:
+        return False
+    dest.write_bytes(data)
+    return True
 
 
 def cache_lifetime(data, ttl):

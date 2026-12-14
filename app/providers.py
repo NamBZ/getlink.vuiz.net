@@ -1,4 +1,4 @@
-"""Parse only individual media pages. Never dispatch to the generic URL extractor."""
+"""Parse supported media pages. Never dispatch to the generic URL extractor."""
 
 import re
 from dataclasses import dataclass
@@ -20,6 +20,15 @@ YOUTUBE = Provider(
     "youtube.com",
     ("www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"),
     r"/(?:watch|(?:shorts|embed|live)/[\w-]{11})",
+)
+
+# Native audio provider. Keep it outside the yt-dlp updater's extractor checks.
+SUNO_ID = r"[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}"
+SUNO = Provider(
+    "Suno",
+    "suno.com",
+    ("suno.com", "www.suno.com"),
+    rf"/(?:(?:song|playlist)/{SUNO_ID}|s/[\w-]{{4,64}})",
 )
 
 PROVIDERS = (
@@ -156,7 +165,7 @@ PROVIDERS = (
 
 def catalog():
     hosts = {}
-    for provider in PROVIDERS:
+    for provider in (*PROVIDERS, SUNO):
         hosts.setdefault(provider.service, set()).update(provider.hosts)
     return [
         {"name": domain.split(".")[0], "service": domain, "hosts": sorted(values)}
@@ -176,13 +185,17 @@ def normalize(url):
         if host in ("kick.com", "www.kick.com") and re.fullmatch(r"/[\w-]+", path, re.ASCII):
             (clip,) = parse_qs(parts.query, max_num_fields=64).get("clip", [])
             path += "/clips/" + clip
-        for item in PROVIDERS:
+        for item in (*PROVIDERS, SUNO):
             if host not in item.hosts:
                 continue
             if not re.fullmatch(item.path, path, re.ASCII):
                 continue
             suffix = ""
-            if item is YOUTUBE:
+            if item is SUNO:
+                host = "suno.com"
+                if not path.startswith("/s/"):
+                    path = path.lower()
+            elif item is YOUTUBE:
                 if path == "/watch":
                     (key,) = parse_qs(parts.query, max_num_fields=64).get("v", [])
                 else:

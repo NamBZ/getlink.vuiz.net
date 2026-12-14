@@ -1,6 +1,6 @@
 # Vuiz Getlink API
 
-Dịch vụ Python cho `vuiz.net/getlink` dùng yt-dlp để tìm nguồn video, FFmpeg để ghép hoặc chuyển đổi và Redis/RQ để chạy job. Mọi nguồn video đều có đầu ra **MP4 có tiếng** nếu tìm thấy đủ luồng. **Chỉ video YouTube** có thêm tùy chọn MP3.
+Dịch vụ Python cho `vuiz.net/getlink` dùng yt-dlp để tìm nguồn video, bộ xử lý riêng cho nhạc Suno, FFmpeg để ghép hoặc chuyển đổi và Redis/RQ để chạy job. Trong các nguồn video, chỉ YouTube có thêm tùy chọn MP3.
 
 API nhận URL từng video công khai trên 30 dịch vụ.
 
@@ -8,7 +8,7 @@ API nhận URL từng video công khai trên 30 dịch vụ.
 - Twitch (clip và video đã lưu), Kick (clip và video đã lưu), Pinterest, Odysee, TED, VK Video, Weibo, Niconico, 9GAG và Loom.
 - Internet Archive, VideoPress, BitChute, JW Player, CNN, Fox News, Daily Mail, Stream.cz, Weverse (video và bản phát lại) và Bluesky.
 
-Xem `GET /api/v1/providers` để lấy danh sách miền. Một dịch vụ có thể giới hạn theo khu vực, yêu cầu đăng nhập hoặc từ chối một URL cụ thể. Không xử lý playlist, livestream đang phát, DRM hay nội dung cần tài khoản. Chỉ tải nội dung bạn có quyền sử dụng.
+Xem `GET /api/v1/providers` để lấy danh sách miền. Không xử lý playlist video, livestream đang phát hay nội dung cần tài khoản. Một nguồn có thể giới hạn theo khu vực hoặc từ chối yêu cầu. Chỉ tải nội dung bạn có quyền sử dụng.
 
 ## Chạy trên máy phát triển
 
@@ -42,7 +42,7 @@ YTDLP_API_KEY=<cùng khóa với API Python>
 
 Sau khi cập nhật cấu hình, chạy `php artisan i18n:generate` và `npm run build` trong thư mục Laravel. Nếu dùng cache cấu hình hoặc route, tạo lại cache theo quy trình triển khai của Vuiz. Để tắt tích hợp mới, bỏ trống `YTDLP_GETLINK_URL`. Provider YouTube sẽ dùng lại `YTDLP_API_URL`.
 
-Các dịch vụ nhạc dùng lại provider gốc của Laravel. Giữ `YTDLP_API_URL` trỏ tới API cũ phục vụ YouTube Music ngay cả khi bật API video. SoundCloud và Mixcloud dùng lại provider riêng. Bandcamp không có provider trong danh sách nhạc gốc. Python từ chối các URL nhạc này.
+Suno dùng API Python cho toàn bộ quá trình lấy thông tin, ảnh bìa và tạo tệp. Các dịch vụ nhạc khác dùng provider gốc của Laravel. Giữ `YTDLP_API_URL` trỏ tới API cũ phục vụ YouTube Music ngay cả khi bật API video.
 
 Trên [trang video cục bộ](http://127.0.0.1:8000/getlink/video), dán URL và chọn một dòng chất lượng trong tab **Video** hoặc **Audio**. **Down** tải trực tiếp từ nguồn. **Render & Down** tạo job rồi tự tải khi xong. Có thể chuyển tab để chọn định dạng khác trong lúc chờ. Nút **Down** sau khi render cho phép tải lại file đã tạo cho đến khi hết hạn.
 
@@ -70,9 +70,23 @@ Gửi `Authorization: Bearer <API_KEY>` và `X-Getlink-Owner: <mã phiên ẩn d
 {"url":"https://youtu.be/YE7VzlLtp-4"}
 ```
 
-Đọc `data.download_links.video` cho MP4 có tiếng và `data.download_links.audio` cho MP3. Mỗi lựa chọn có `format_id`, `quality`, `type`, `mimeType`, `filename` và `requires_job`. Ngoài YouTube, nhóm `audio` luôn rỗng và cả hai cách tạo job MP3 đều trả HTTP 422. API giữ thông tin các luồng hình và tiếng rời trong Redis.
+`data.requires_conversion` là boolean chung cho mọi nguồn. Giá trị `true` cho biết phải chuyển đổi trước khi tải. Với playlist, cờ này chỉ bật khi tất cả bài đều cần chuyển đổi. Đọc `data.tracks[i].requires_conversion` để chọn thao tác cho từng bài trong danh sách hỗn hợp. Dùng `extract_id` của bài và `format_id` trong `download_links.audio` khi tạo job.
+
+Với video, đọc `data.download_links.video` cho MP4 có tiếng và `data.download_links.audio` cho MP3. Mỗi lựa chọn có `format_id`, `quality`, `type`, `mimeType`, `filename` và `requires_job`. Việc ghép luồng hoặc cho phép chọn thêm MP3 có thể cần `requires_job=true` dù `requires_conversion=false` ở cấp kết quả. Với video ngoài YouTube, nhóm `audio` luôn rỗng và cả hai cách tạo job MP3 đều trả HTTP 422. API giữ thông tin các luồng hình và tiếng rời trong Redis.
 
 Nếu nguồn chỉ có hình và không có luồng âm thanh để ghép, API trả HTTP 422 với `no_audio`. Khi thiếu thời lượng, API có thể tính từ danh sách HLS đã kết thúc hoặc dùng FFprobe đọc phần đầu file MP4. Mỗi lần kiểm tra giới hạn ở 256 KiB dữ liệu. Nếu vẫn không xác định được thời lượng hoặc vượt giới hạn, API trả `unsupported_duration`.
+
+### Nhạc Suno
+
+Gửi URL `https://suno.com/song/{uuid}` hoặc `https://suno.com/playlist/{uuid}` qua `POST /api/v1/extract`. Link `/s/{code}` chỉ được chấp nhận khi chuyển hướng thẳng tới một trong hai dạng trên. Route tương thích video `/info` không nhận Suno.
+
+- Bài hát có thể công khai hoặc được chia sẻ bằng link. URL bài hát có tham số `?sh=...` và link ngắn chuyển hướng đến bài đó đều trả cùng ID. Bài không niêm yết không được đưa vào cache dùng chung hay lịch sử công khai của Vuiz.
+- Mỗi bài chỉ có một lựa chọn trong `download_links.audio`. Gửi `action=download` với `format_id=mp3-192` và `extract_id` của bài để tạo MP3 192 kbps. Link tải đã ký chỉ xuất hiện sau khi hoàn thành.
+- Kết quả `playlist` có `tracks` theo thứ tự gốc. Dùng `extract_id` của từng bài để tải riêng. API đọc tối đa 20 trang, loại các bài trùng, không công khai hoặc không khả dụng và trả `skipped_tracks`.
+- Worker kiểm tra lại từng bài và yêu cầu quyền phát khách từ Suno trước khi tải. Khóa chỉ tồn tại trong tiến trình con. Worker dừng khi nguồn trả 403 hoặc 429.
+- Khi cập nhật bản cài cũ, build lại API, worker và cleanup cùng nhau sau khi hàng đợi trống. Kiểm tra `PUBLIC_BASE_URL` để link tải đã ký trỏ tới đúng máy chủ.
+
+Tham khảo giao thức phát nhạc trong [sudodownloader của zarigata](https://github.com/zarigata/sudodownloader/tree/6c12e8d51b198e79014429c912441ad82fb90681) theo giấy phép MIT.
 
 ### Tải trực tiếp hoặc tạo job
 

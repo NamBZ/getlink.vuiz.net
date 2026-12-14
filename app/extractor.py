@@ -8,7 +8,7 @@ from pathlib import Path
 
 from app import delivery, formats
 from app.models import MediaError
-from app.providers import normalize
+from app.providers import SUNO, normalize
 
 
 def network_guard(event, args):
@@ -54,11 +54,17 @@ def source_error(exc):
 
 
 def run(spec):
-    from yt_dlp import YoutubeDL
-
     limits = spec["limits"]
     wanted = spec.get("formats", [])
     provider, link = normalize(spec["link"])
+    if provider is SUNO:
+        from app import suno
+
+        suno.run(link, spec, emit)
+        return
+
+    from yt_dlp import YoutubeDL
+
     last = 0
     completed = 0
     size = 0

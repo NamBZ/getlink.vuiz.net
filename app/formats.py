@@ -92,7 +92,9 @@ def metadata(raw, limits, provider, link):
         and f.get("ext") == "mp4"
         and kind(f, limits) in ("combined", "silent")
     ]
-    validate_duration(raw, limits, allow_silent=bool(gifs))
+    # RedGIFs publishes short MP4 clips that sometimes have no audio track.
+    allow_silent = provider.key == "RedGifs"
+    validate_duration(raw, limits, allow_silent=bool(gifs) or allow_silent)
     if gifs and raw["duration"] > 60:
         raise MediaError("unsupported_duration")
     video, audio, combined = {}, [], []
@@ -144,6 +146,8 @@ def metadata(raw, limits, provider, link):
         }
         if ext == "mp4":
             public.update(height=height, width=src.get("width"))
+            if allow_silent and (kind(src, limits) == "silent" or src["format_id"] in verified_silent):
+                public["has_audio"] = len(inputs) > 1
         if watermark is not None:
             public["watermark"] = watermark
         if direct:
@@ -158,6 +162,8 @@ def metadata(raw, limits, provider, link):
             "bitrate": bitrate,
             "direct": direct,
         }
+        if allow_silent:
+            plans[fid]["allow_silent"] = True
 
     def direct_ok(fmt, ext):
         if fmt["ext"] != ext or time.monotonic() > deadline:
@@ -225,14 +231,16 @@ def metadata(raw, limits, provider, link):
                     None,
                 )
                 if audio_track is None:
-                    continue
-                parts.append(audio_track)
+                    if not allow_silent:
+                        continue
+                else:
+                    parts.append(audio_track)
             add("mp4", quality, parts, watermark=watermark)
             break
 
     # Never offer MP3 conversion from a video that the probe found to be silent.
     combined = [f for f in combined if f["format_id"] not in verified_silent]
-    if not (audio or combined or gifs):
+    if not (audio or combined or gifs or allow_silent):
         raise MediaError("no_audio")
     if not links["video"]:
         raise MediaError("no_video")

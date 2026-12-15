@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from app import delivery, formats, social
+from app.adult import AdultSite
 from app.models import MediaError
 from app.providers import PAGES, SHORT, SUNO, normalize
 
@@ -51,6 +52,15 @@ def source_error(exc):
     if "http error 403" in message:
         return "source_forbidden"
     return "source_unavailable"
+
+
+def https_request(request):
+    # Some native extractors still build http:// API URLs. Never open port 80.
+    if isinstance(request, str):
+        return request.replace("http://", "https://", 1) if request.startswith("http://") else request
+    if request.url.startswith("http://"):
+        request.url = "https://" + request.url[7:]
+    return request
 
 
 def run(spec):
@@ -135,7 +145,13 @@ def run(spec):
     from yt_dlp.extractor import get_info_extractor
     from yt_dlp.utils import DownloadError
 
-    with YoutubeDL(options) as ydl:
+    class HTTPSYoutubeDL(YoutubeDL):
+        def urlopen(self, req):
+            return super().urlopen(https_request(req))
+
+    adult = isinstance(provider, AdultSite)
+    downloader = HTTPSYoutubeDL if adult else YoutubeDL
+    with downloader(options) as ydl:
         if provider in PAGES:
             raw = social.public_video(provider, link)
         elif not get_info_extractor(provider.key).suitable(link):
@@ -152,6 +168,8 @@ def run(spec):
                 raw = social.public_video(provider, link)
         if not raw:
             raise MediaError("unavailable")
+        if adult and (raw.get("availability") not in (None, "public") or raw.get("is_private")):
+            raise MediaError("source_restricted")
         if provider.key == "TikTokVM" and raw.get("_type") == "url":
             target, redirect = normalize(raw["url"])
             if target.key != "TikTok":
@@ -185,7 +203,9 @@ def run(spec):
             info = ydl.process_ie_result(raw, download=False)
             emit(data=formats.metadata(info, limits, provider, link))
             return
-        formats.validate_duration(raw, limits, allow_silent=spec["output"] == "gif")
+        formats.validate_duration(
+            raw, limits, allow_silent=spec["output"] == "gif" or provider.key == "RedGifs"
+        )
         ydl.process_ie_result(raw, download=True)
         if spec["output"] == "mp3":
             delivery.save_art(raw, provider.service, Path("artwork"))

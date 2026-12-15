@@ -2,12 +2,27 @@
 
 Dịch vụ Python cho `vuiz.net/getlink` dùng yt-dlp để tìm nguồn video, bộ xử lý riêng cho nhạc Suno, FFmpeg để ghép hoặc chuyển đổi và Redis/RQ để chạy job. Trong các nguồn video, chỉ YouTube có thêm tùy chọn MP3.
 
-API nhận URL từng video công khai trên 34 dịch vụ.
+API nhận URL của từng video công khai trên 34 dịch vụ phổ thông và 51 dịch vụ trong nhóm 18+.
 
 - YouTube (cả Shorts), TikTok, Instagram, Facebook, X/Twitter, Vimeo, Dailymotion, Douyin, Bilibili và Streamable.
 - Twitch (clip và video đã lưu), Kick (clip và video đã lưu), Pinterest, Odysee, TED, VK Video, Weibo, Niconico, 9GAG và Loom.
 - Internet Archive, VideoPress, BitChute, JW Player, CNN, Fox News, Daily Mail, Stream.cz, Weverse (video và bản phát lại) và Bluesky.
 - Snapchat Spotlight, bài đăng video LinkedIn, video do Tumblr lưu trữ và bài đăng Threads trên cả hai miền `threads.net` và `threads.com`.
+
+### Video người lớn (18+)
+
+Trang GetLink Video dùng chung biểu mẫu và API cho nhóm này. Xem danh sách tên miền tại `GET /api/v1/providers` và quy tắc URL trong [app/adult.py](app/adult.py). Chỉ nhận video công khai mà người dùng có quyền tải. Mỗi URL phải khớp tên miền, đường dẫn và bộ trích xuất yt-dlp cụ thể. Không theo kết quả nhúng sang website khác, không dùng Generic, tài khoản, playlist, livestream hay nội dung cần thanh toán. Phản hồi còn tùy thuộc khả năng truy cập từ máy chủ và tình trạng từng nguồn.
+
+Kết quả 18+ không dùng cache trích xuất chung. API vẫn lưu lựa chọn định dạng tạm thời theo chủ sở hữu để tạo job. Clip RedGIFs có thể là MP4 không có âm thanh. Các nguồn khác vẫn áp dụng kiểm tra âm thanh thông thường.
+
+Khi cập nhật danh sách, chạy lệnh dưới đây trong môi trường Python của backend với hai repo đặt cạnh nhau. Kiểm tra thay đổi của JSON trước khi triển khai backend rồi tới giao diện.
+
+```sh
+python -m app.adult > ../vuiz.net/config/getlink-adult.json
+python -m pytest -q tests/test_adult.py
+```
+
+### Các dạng đường dẫn
 
 Trong GetLink Video, dán đường dẫn tới một bài đăng, Reel, IGTV hoặc Story công khai còn hiệu lực. Với Instagram Highlights và bài đăng có nhiều video, mỗi yêu cầu chỉ chọn một video. Nếu nguồn yêu cầu đăng nhập, dịch vụ không dùng tài khoản hoặc cookie người dùng.
 

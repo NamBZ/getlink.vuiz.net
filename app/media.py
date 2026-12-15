@@ -232,7 +232,8 @@ def render(spec, directory, update, tick):
     command = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
     for path in inputs:
         command += ["-protocol_whitelist", "file", "-i", str(path)]
-    if spec["output"] != "gif" and "audio" not in tracks[-1]:
+    silent = spec["output"] == "mp4" and spec.get("allow_silent") and "audio" not in tracks[-1]
+    if spec["output"] != "gif" and not silent and "audio" not in tracks[-1]:
         raise MediaError("missing_audio")
     output_args = ["-threads", str(cfg.ffmpeg_threads), "-map_metadata", "-1", str(output)]
 
@@ -292,10 +293,12 @@ def render(spec, directory, update, tick):
     video = tracks[0].get("video")
     if not video:
         raise MediaError("missing_video")
-    copy_audio = tracks[-1]["audio"] == "aac"
+    copy_audio = silent or tracks[-1]["audio"] == "aac"
 
     def mp4(copy_video):
-        args = ["-map", "0:V:0", "-map", f"{len(inputs) - 1}:a:0"]
+        args = ["-map", "0:V:0"]
+        if not silent:
+            args += ["-map", f"{len(inputs) - 1}:a:0"]
         if copy_video:
             mode = "remux" if copy_audio else "encode_audio"
             args += ["-c:v", "copy"]
@@ -313,16 +316,22 @@ def render(spec, directory, update, tick):
                 "-vf",
                 "pad=ceil(iw/2)*2:ceil(ih/2)*2",
             ]
-        args += ["-c:a", "copy" if copy_audio else "aac", "-movflags", "+faststart"]
+        if not silent:
+            args += ["-c:a", "copy" if copy_audio else "aac"]
+        args += ["-movflags", "+faststart"]
         run(args, mode)
         result = probe(output)
         if (
             "mp4" not in result["container"]
             or result.get("video") != (video if copy_video else "h264")
-            or result.get("audio") != "aac"
+            or result.get("audio") != (None if silent else "aac")
         ):
             raise MediaError("invalid_mp4")
-        return output, {"processing_mode": mode, "video_codec": result["video"], "audio_codec": "aac"}
+        return output, {
+            "processing_mode": mode,
+            "video_codec": result["video"],
+            "audio_codec": result.get("audio"),
+        }
 
     if video == "h264" or (cfg.mp4_video_mode == "auto" and video in MP4_COPY_CODECS):
         try:

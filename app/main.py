@@ -15,6 +15,7 @@ from rq import Worker
 
 from app import delivery, jobs, media, naming, ytdlp_update
 from app import providers as sources
+from app.adult import AdultSite
 from app.config import cfg, db, queue
 from app.models import Extract, Identifier, JobRequest, MediaError
 
@@ -142,7 +143,8 @@ def resolve(url, owner, *, legacy_video=False):
     extractor = ytdlp_update.active_version()
     version = "suno-mp3-v1" if provider is sources.SUNO else f"social-v1:{extractor}"
     cache = f"outputs:3:{version}:" + hashlib.sha256(key.encode()).hexdigest()
-    cached = db.get(cache)
+    shared = not isinstance(provider, AdultSite)
+    cached = db.get(cache) if shared else None
     if cached:
         data = json.loads(cached)
     else:
@@ -152,7 +154,8 @@ def resolve(url, owner, *, legacy_video=False):
             data = media.source(key)
             ttl = delivery.cache_lifetime(data, cfg.extract_cache_ttl)
             if (
-                ttl
+                shared
+                and ttl
                 and provider.key not in ("InstagramStory", "FacebookStory")
                 and data.get("is_public", True)
                 and data["_private"].get("extractor_version", extractor) == extractor

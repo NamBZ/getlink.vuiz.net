@@ -1,9 +1,18 @@
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 FormatId = Annotated[str, Field(pattern=r"^(mp4-[0-9]{1,5}(-wm)?|mp3-(original|128|192|256|320)|gif)$")]
 Identifier = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+@dataclass(frozen=True)
+class Provider:
+    key: str
+    service: str
+    hosts: tuple[str, ...]
+    path: str
 
 
 class Input(BaseModel):

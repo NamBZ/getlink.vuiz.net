@@ -645,7 +645,7 @@ def test_unlabeled_silent_source_needs_separate_audio(monkeypatch):
 
 def test_catalog_video_and_native_suno(client):
     catalog = client.get(API + "/providers").json()["data"]
-    assert len(catalog) == 35
+    assert len(catalog) == 35 + len(providers.adult.SITES)
     assert {"snapchat.com", "linkedin.com", "tumblr.com", "threads.com"} <= {
         item["service"] for item in catalog
     }

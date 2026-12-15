@@ -1,19 +1,10 @@
 """Parse supported media pages. Never dispatch to the generic URL extractor."""
 
 import re
-from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
-from app.models import MediaError
-
-
-@dataclass(frozen=True)
-class Provider:
-    key: str
-    service: str
-    hosts: tuple[str, ...]
-    path: str
-
+from app import adult
+from app.models import MediaError, Provider
 
 YOUTUBE = Provider(
     "Youtube",
@@ -235,6 +226,7 @@ PROVIDERS = (
         ("weverse.io", "m.weverse.io", "www.weverse.io"),
         r"/[\w-]+/media/\d+-\d+",
     ),
+    *adult.SITES,
 )
 
 
@@ -257,6 +249,8 @@ def normalize(url):
         path = parts.path.rstrip("/")
         if any(segment in (".", "..") for segment in path.split("/")):
             raise ValueError
+        if host in adult.HOSTS:
+            return adult.normalize(host, path, parts.query, parts.fragment)
         # Accept one blog label only. The canonical URL uses the central Tumblr domain.
         blog = re.fullmatch(r"([a-z0-9][a-z0-9-]{0,62})\.tumblr\.com", host)
         if blog and blog[1] != "www":

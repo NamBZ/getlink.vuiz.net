@@ -64,7 +64,6 @@ jobs:
           VPS_USER: ${{ secrets.USERNAME }}
           VPS_PORT: ${{ secrets.PORT || '22' }}
           VPS_KEY: ${{ secrets.PRIVATE_KEY }}
-          VPS_HOST_KEYS: ${{ secrets.SSH_KNOWN_HOSTS }}
           MODE: ${{ inputs.check_only && 'check' || 'deploy' }}
         shell: bash
         run: |
@@ -73,19 +72,20 @@ jobs:
           VPS_HOST="${VPS_HOST#"${VPS_HOST%%[![:space:]]*}"}"
           VPS_HOST="${VPS_HOST%"${VPS_HOST##*[![:space:]]}"}"
           : "${VPS_HOST:?Missing HOST}" "${VPS_USER:?Missing USERNAME}"
-          : "${VPS_KEY:?Missing PRIVATE_KEY}" "${VPS_HOST_KEYS:?Missing SSH_KNOWN_HOSTS}"
+          : "${VPS_KEY:?Missing PRIVATE_KEY}"
           [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
           [[ "$VPS_PORT" =~ ^[0-9]{1,5}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           umask 077
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/getlink.XXXXXXXX")
           trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
           printf '%s\n' "$VPS_KEY" | tr -d '\r' > "$ssh_dir/key"
-          printf '%s\n' "$VPS_HOST_KEYS" | tr -d '\r' > "$ssh_dir/known_hosts"
-          unset VPS_KEY VPS_HOST_KEYS
+          unset VPS_KEY
           ssh-keygen -y -P '' -f "$ssh_dir/key" >/dev/null
+          # Trust the first host key for this run only. The VPS public IP can change.
+          printf '::add-mask::%s\n' "$VPS_HOST"
           ssh -T -p "$VPS_PORT" -i "$ssh_dir/key" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o ForwardAgent=no \
-            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null \
+            -o StrictHostKeyChecking=accept-new -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null \
             -o UserKnownHostsFile="$ssh_dir/known_hosts" \
             -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
             "$VPS_USER@$VPS_HOST" "bash -se -- $GITHUB_SHA $MODE" < scripts/deploy.sh

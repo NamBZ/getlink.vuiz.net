@@ -186,8 +186,9 @@ Trong [Settings → Secrets and variables → Actions](https://github.com/NamBZ/
 | `HOST` | IP hoặc tên miền SSH của VPS |
 | `USERNAME` | Tài khoản sở hữu thư mục deploy, ví dụ `nampt` |
 | `PRIVATE_KEY` | Toàn bộ private key OpenSSH riêng cho GitHub Actions, gồm cả dòng đầu và cuối |
-| `SSH_KNOWN_HOSTS` | Dòng đầy đủ trong `known_hosts` ứng với máy chủ đã xác minh, gồm tên host, loại khóa và public key |
 | `PORT` | Cổng SSH, mặc định `22`. Cổng HTTP của GetLink vẫn do `.env` trên VPS quy định |
+
+Khi IP công khai của VPS thay đổi, cập nhật `HOST` rồi chạy lại workflow. Runner dùng `StrictHostKeyChecking=accept-new` với tệp `known_hosts` tạm cho từng lần chạy. Mỗi lần chạy tin khóa máy chủ ở lần kết nối đầu tiên, nên cần kiểm tra địa chỉ VPS trên Google Cloud trước khi lưu `HOST`. CI không phát hiện được máy chủ giả mạo ở lần kết nối đó. VPS vẫn xác minh khóa máy chủ GitHub khi lấy code.
 
 Nếu chưa có khóa riêng cho Actions, dùng PowerShell trên máy đã xác minh khóa máy chủ. Thay giá trị `$server` bằng đúng `HOST`. Ví dụ này dùng cổng 22. Nhấn Enter hai lần khi tạo khóa để runner có thể dùng khóa không cần nhập mật khẩu.
 
@@ -199,15 +200,11 @@ $publicKey = (Get-Content -Raw "$key.pub").Trim()
 ssh "nampt@$server" "umask 077 && mkdir -p ~/.ssh && echo 'restrict $publicKey' >> ~/.ssh/authorized_keys"
 ssh -o IdentitiesOnly=yes -i $key "nampt@$server" 'cd ~/App/getlink.vuiz.net && git ls-remote --exit-code origin refs/heads/main'
 
-# Sao chép vào PRIVATE_KEY và lưu secret trước khi chạy lệnh tiếp theo.
+# Sao chép vào PRIVATE_KEY.
 Get-Content -Raw $key | Set-Clipboard
-
-# Sao chép vào SSH_KNOWN_HOSTS sau khi đối chiếu fingerprint với VPS.
-ssh-keygen -F $server -l
-ssh-keygen -F $server | Where-Object { $_ -match ' ssh-ed25519 ' } | Set-Clipboard
 ```
 
-Nếu dùng cổng khác, thêm `-p <cổng>` khi kết nối SSH và tra `ssh-keygen -F "[tên-máy]:cổng"`. Chỉ dùng khóa máy chủ đã xác minh. Không đưa private key hay nội dung `.env` vào Git.
+Nếu dùng cổng khác, thêm `-p <cổng>` khi kết nối SSH và cập nhật `PORT`. Không đưa private key hay nội dung `.env` vào Git.
 
 **Kiểm tra và khôi phục**
 
